@@ -50,7 +50,8 @@ The original external artwork folder is not accessed by package generation.
 ### Provenance and use
 
 The Packager's **application logo** is `resources/icons/playdencreeper.png`,
-with generated sizes and provenance recorded in [the icon readme](../minecraft_playden/resources/README.md).
+with generated sizes recorded in `minecraft_playden/resources/README.md` in the
+source tree.
 The maintainer confirmed permission from the Playden developer, who made the
 underlying artwork, to modify it for this application. The Minecraft and loader
 images below are separate game/loader identifiers, not Packager branding.
