@@ -1,3 +1,3 @@
 """Portable Minecraft packaging; no launcher or authentication dependency."""
 
-__version__ = '0.4.0b2'
+__version__ = '2.0.0'

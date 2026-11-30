@@ -61,7 +61,7 @@ class InstallationItem(QTableWidgetItem):
 class MainWindow(QMainWindow):
     def __init__(self, cache: Path, paths: list[Path]):
         super().__init__()
-        self.setWindowTitle(f'Minecraft Playden Packager {__version__} — Preview')
+        self.setWindowTitle(f'Minecraft Playden Packager {__version__}')
         self.setWindowIcon(application_icon())
         self.resize(1080, 760)
         self.paths = list(paths)
