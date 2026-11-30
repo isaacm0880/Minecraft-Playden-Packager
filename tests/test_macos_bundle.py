@@ -41,7 +41,7 @@ class MacBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'official ICNS'):
                 verify_bundle(app, metadata)
 
-    def test_beta_package_version_uses_numeric_apple_bundle_fields(self):
-        self.assertEqual(bundle_version('0.4.0b2'), '0.4.0')
+    def test_stable_package_version_uses_numeric_apple_bundle_fields(self):
+        self.assertEqual(bundle_version('2.0.0'), '2.0.0')
         with self.assertRaises(ValueError):
             bundle_version('0.4.0-beta.2')

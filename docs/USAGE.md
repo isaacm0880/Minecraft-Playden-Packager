@@ -24,7 +24,7 @@ separate. Public metadata, assets and dependencies may require internet access;
 matching installed files and verified cached downloads are preferred. Missing
 local Minecraft clients are never downloaded.
 
-The development source selects the exact Java major required by Minecraft/Fabric
+The current packager selects the exact Java major required by Minecraft/Fabric
 metadata and requires a Windows x64 runtime, even when building on Linux/macOS.
 Windows Java runtime downloads are enabled by default and used only when no
 matching verified local or cached runtime is available. **Build advanced options**

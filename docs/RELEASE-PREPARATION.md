@@ -1,5 +1,10 @@
 # Next desktop candidate: decisions and physical checks
 
+The current public version target is `2.0.0`. The historical checkpoints below
+refer to earlier `0.4.0b2` source and artifacts; their hashes and test results
+must not be relabelled as v2.0.0. The final exact-source Windows/Linux workflow
+pair, distribution notices and native acceptance remain separate gates.
+
 This is preparation for a new candidate from `feat/ps5-network-transfer`, not
 approval to publish. The historical v0.1.0 artifacts are unchanged. No working
 Minecraft version needs another gameplay test.

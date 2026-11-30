@@ -1,7 +1,8 @@
 # Next Windows/Linux binary candidate — draft
 
 This is a preparation note, not a published release. The application version
-currently remains `0.4.0b2`; choose the final public version before publication.
+is `2.0.0`; the final Windows/Linux pair must be built from one approved source
+commit and verified before publication.
 
 ## Downloads when native builds pass
 

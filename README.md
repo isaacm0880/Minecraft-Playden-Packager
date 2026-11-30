@@ -1,27 +1,19 @@
 # Minecraft Playden Packager
 
-[![Beta status](https://img.shields.io/badge/beta-v0.4.0--beta.2-orange)](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases/tag/v0.4.0-beta.2)
-![Stable binary targets](https://img.shields.io/badge/stable%20binaries-Windows%20%7C%20Linux-blue)
+![Release candidate](https://img.shields.io/badge/candidate-v2.0.0-blue)
+![Binary targets](https://img.shields.io/badge/binaries-Windows%20%7C%20Linux-blue)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
 Package your locally installed **Minecraft Java Edition** instances for use with
 **Playden on PS5**, using a desktop GUI or CLI.
 
-**v0.1.0 is released for Windows x64 and Linux x86_64.** macOS is experimental
-and source-only. Automated build checks passed; manual desktop, physical USB and
-PS5 acceptance testing has not been verified.
-
-**v0.4.0-beta.2 is an experimental, source-only beta** from
-`feat/ps5-network-transfer` (Python application/package version `0.4.0b2`).
-**No downloadable application builds or receiver ELF are included.** GitHub
-provides only its automatic source ZIP and tar.gz archives. Existing v0.1.0
-application downloads remain the stable release and lack these beta features.
-
-The next release candidate is being prepared as a **Windows x64 portable ZIP**
-and **Linux x86_64 AppImage**. macOS remains source-build only; native Mac
-compatibility has not been physically verified. The candidate will include a
-manifest-verified receiver ELF that deploys through an already running PS5 ELF
-loader without a host PS5 SDK, `socat` or `plink.exe`.
+**v2.0.0 is in release preparation**, targeting a Windows x64 portable ZIP and
+Linux x86_64 AppImage from one source commit. The binaries will bundle a
+manifest-verified PS5 receiver ELF that deploys through an already running PS5
+ELF loader without a host PS5 SDK, `socat` or `plink.exe`. macOS remains
+experimental and source-only; native Mac compatibility has not been verified.
+Until v2.0.0 is published, [v0.1.0](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases/tag/v0.1.0)
+is the available stable binary release and does not contain these newer features.
 
 The maintainer physically confirmed automatic receiver deployment and
 authentication, internal-storage transfer and publication, temporary-directory
@@ -33,13 +25,13 @@ while its menu flashes and audio is inaudible. See [compatibility details](docs/
 See the [draft binary candidate notes](release/notes/next-binary-candidate.md)
 for the planned downloads and remaining limits.
 
-This beta adds metadata-driven Minecraft packaging, automatic native Fabric
+This candidate adds metadata-driven Minecraft packaging, automatic native Fabric
 preparation, simpler build/transfer controls and automatic CLI receiver startup
 with `transfer-ps5 --start-receiver`. LAN transfers target internal import storage
 or USB0 with authenticated verification and safe publication. The owner reports
 successful transfers and launches on a physical PS5; this does not certify every
 Minecraft/loader/mod combination or every firmware and ELF loader.
-See the [beta release notes](https://github.com/isaacm0880/Minecraft-Playden-Packager/blob/v0.4.0-beta.2/release/notes/v0.4.0-beta.2.md),
+See the [v2.0.0 draft release notes](RELEASE_NOTES.md),
 [Receiver Manager and loader limitations](docs/PS5_RECEIVER_MANAGER.md) and
 [PS5 LAN setup](docs/PS5_LAN_TRANSFER.md).
 
@@ -53,7 +45,7 @@ See the [beta release notes](https://github.com/isaacm0880/Minecraft-Playden-Pac
 - Copies every successful queue output to USB, with progress, cancellation and checksum verification enabled by default.
 - Sends newly built or existing validated packages over paired LAN, using the current output folder name, progress, smoothed speed/ETA and cancellation; CLI `--name` is an explicit override.
 - Manages the receiver through explicit Start/Stop controls, encrypted automatic startup pairing or a six-digit PAKE code. CLI `--start-receiver` uses the same secure startup path. The PS5 ELF loader must already be running.
-- Includes an Advanced option to export the receiver ELF. Candidate binaries will bundle the verified ELF and its manifest; automatic deployment needs no host PS5 SDK, `socat` or `plink.exe`.
+- Includes an Advanced option to export the receiver ELF. Windows/Linux candidates bundle the verified ELF and its manifest; automatic deployment needs no host PS5 SDK, `socat` or `plink.exe`.
 
 It does **not** sign in, download a replacement Minecraft client, collect console
 logs or deploy a payload without an explicit GUI Start Receiver action or CLI `--start-receiver`. Public metadata, dependencies,
@@ -83,22 +75,41 @@ Untested combinations show:
 
 > Unsupported version — not tested on PS5. Packaging will be attempted, but the game or some mods may not work.
 
-[Compatibility and limitations](docs/COMPATIBILITY.md) - version and mod compatability
+[Compatibility and limitations](docs/COMPATIBILITY.md) - version and mod compatibility
+
+## Recommended Mods
+
+These optional mods can be added to your own Minecraft instance. Mod availability
+depends on the Minecraft version and mod loader; choose a matching release before
+packaging. Only the Playden results noted below have been tested. The remaining
+entries are general recommendations, not verified Playden compatibility claims.
+
+| Mod | Description | Playden status |
+| --- | --- | --- |
+| [Hotwire](https://modrinth.com/mod/irenehotwire) | Manage, add and update mods in-game. | Works on Playden, with a [manual workaround](#known-limitations-and-workarounds) for staged mod installations after a restart. |
+| [Simple Voice Chat](https://modrinth.com/mod/simple-voice-chat) | Adds proximity voice chat. | Tested and confirmed working with a PS5 controller following recent Playden updates. |
+| [Mouse Tweaks](https://modrinth.com/mod/mouse-tweaks) | Adds mouse controls for moving items in inventories. | General recommendation. |
+| [Sodium](https://modrinth.com/mod/sodium) | Improves client rendering performance. | General recommendation. |
+| [Lithium](https://modrinth.com/mod/lithium) | Optimises game logic such as physics and mob AI. | General recommendation. |
+| [FerriteCore](https://modrinth.com/mod/ferrite-core) | Reduces Minecraft memory usage. | General recommendation. |
+| [ImmediatelyFast](https://modrinth.com/mod/immediatelyfast) | Improves client rendering of entities, text and the GUI. | General recommendation. |
+| [Entity Culling](https://modrinth.com/mod/entityculling) | Skips rendering entities and block entities hidden from view. | General recommendation. |
 
 ## Download and install
 
-Download **v0.1.0** from the [GitHub Release](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases/tag/v0.1.0).
-Verify the download using its `SHA256SUMS`. No installer or Python setup is needed
-for the Windows/Linux binaries.
+After publication, download **v2.0.0** and `SHA256SUMS` from the
+[GitHub releases page](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases).
+Verify the download against `SHA256SUMS`. No installer or Python setup is needed
+for the Windows/Linux GUI binaries. The CLI is available from a source installation.
 
 | Host platform | Download |
 | --- | --- |
-| Windows x64 | [Portable ZIP](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases/download/v0.1.0/Minecraft-Playden-Packager-v0.1.0-Windows-x64.zip) — extract the whole folder, then open `MinecraftPlaydenPackager.exe` |
-| Linux x86_64 | [AppImage](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases/download/v0.1.0/Minecraft-Playden-Packager-v0.1.0-Linux-x86_64.AppImage) — make it executable, then run it |
-| macOS | **Experimental, source-only, not yet verified** — no v0.1.0 application download |
+| Windows x64 | `Minecraft-Playden-Packager-v2.0.0-Windows-x64.zip` — extract the whole folder, then open `MinecraftPlaydenPackager.exe` |
+| Linux x86_64 | `Minecraft-Playden-Packager-v2.0.0-Linux-x86_64.AppImage` — make it executable, then run it |
+| macOS | **Experimental, source-only, not verified** — no v2.0.0 application download |
 
-Windows/Linux candidates have passed automated build checks; manual acceptance is
-still required. macOS is experimental and not yet verified; see
+The exact-source Windows/Linux candidate and native acceptance are being checked.
+macOS is experimental and not yet verified; see
 [macOS source instructions](docs/INSTALLATION.md#macos-experimental-source-only). The Linux build targets
 glibc 2.36+; musl/Alpine and Windows/Linux ARM builds are not targets. See the
 [installation guide](docs/INSTALLATION.md) for source setup, checksums and platform notes.
@@ -155,6 +166,25 @@ shown above. Use the generated recipe or copy its exact command from `PLAYDEN.tx
 
 Recipe discovery is verified against Playden's `develop` source, not its current
 `main` release line. See [the recipe contract and manual checks](docs/PLAYDEN-RECIPES.md).
+
+## Known Limitations and Workarounds
+
+### Hotwire staged mod installations
+
+When Hotwire tries to install a staged mod after Minecraft restarts, it fails to
+move the mod into the instance's active `mods` folder. This may be related to how
+Playden operates, but the exact cause has not been confirmed. Other installed mods
+continue to function normally despite this issue.
+
+1. Locate the downloaded mods in Hotwire's staging folder.
+2. Manually move them into the instance's actual `mods` folder.
+3. Open Hotwire's settings and cancel the corresponding staged installations to clear the pending installation errors.
+4. Restart Minecraft if necessary.
+
+Other limits include partial Vanilla 1.0 compatibility (flashing menu and inaudible
+audio), untested PS5 USB0/cancellation behavior, and unsupported Forge,
+NeoForge and Quilt launch packaging. See [compatibility](docs/COMPATIBILITY.md)
+and [LAN transfer limits](docs/PS5_LAN_TRANSFER.md).
 
 ## Troubleshooting and bug reports
 

@@ -1,9 +1,10 @@
 # Compatibility
 
 Packaging targets Windows x64 Java for Playden regardless of the host platform.
-v0.1.0 binary targets are Windows x64 and Linux x86_64; manual acceptance is
-pending. macOS Apple Silicon/Intel support is experimental, source-only and not
-yet verified; there is no required macOS binary. See [installation](INSTALLATION.md).
+v2.0.0 binary targets are Windows x64 and Linux x86_64; final native candidate
+and manual acceptance results must be checked before publication. macOS Apple
+Silicon/Intel support is experimental and source-only; it has not been verified.
+There is no required macOS binary. See [installation](INSTALLATION.md).
 
 | Status | Meaning |
 | --- | --- |

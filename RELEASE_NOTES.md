@@ -1,69 +1,101 @@
-# Minecraft Playden Packager v0.1.0
+# Minecraft Playden Packager v2.0.0 — draft release notes
 
-Package locally installed Minecraft Java Edition instances for Playden on PS5.
-This release includes GUI instance discovery, Vanilla/Fabric packaging, sequential
-multi-instance builds, compatibility warnings/blocking, default privacy cleanup,
-queue-aware USB copying with optional checksum verification, progress/cancellation,
-retry/storage rechecking, confirmed optional local cleanup, persistent offline
-player names and an offline-only CLI.
+This is a prepared release candidate. No v2.0.0 tag or public release has been
+created. The planned downloads are a Windows x64 portable ZIP and Linux x86_64
+AppImage from one verified source commit. macOS remains experimental,
+source-only and physically unverified. The GUI is bundled in these binaries; the
+CLI is available from a source installation.
 
-## Install
+## Changes since the last public stable release (v0.1.0)
 
-- **Windows x64:** download the portable ZIP, extract the complete folder and open
-  `MinecraftPlaydenPackager.exe`. Keep its dependencies alongside the EXE.
-- **Linux x86_64:** download the AppImage, run `chmod +x Minecraft-Playden-Packager-v0.1.0-Linux-x86_64.AppImage`, then launch it.
-  A graphical desktop with glibc 2.36+ is required. If FUSE is unavailable, use
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./Minecraft-Playden-Packager-v0.1.0-Linux-x86_64.AppImage`.
-- Compare each download with `SHA256SUMS`: Windows `Get-FileHash FILE -Algorithm SHA256`,
-  Linux `sha256sum FILE`. Matching hashes verify integrity, not publisher identity.
+- Metadata-driven Vanilla and Fabric packaging covers modern and selected older
+  Minecraft formats, structured and legacy arguments, inherited metadata,
+  assets, logging, Windows x64 Java runtime selection and native dependencies.
+  Missing Windows runtimes may download by default; the game client must already
+  be installed. Offline/no-download controls remain available.
+- Automatic Fabric preparation pre-remaps supported packages without starting
+  Minecraft or Wine. It requires an installed host-native full JDK 17+ with
+  `jdk.compiler`; the packager does not bundle or download that host JDK.
+- Java 8 packages use a dedicated launch adapter and generated recipe/command.
+  Playden folder recipes, controller mappings and default or custom PNG artwork
+  are packaged with the game. A recent Playden build with folder recipe support
+  is needed for automatic import of these settings; older builds need manual
+  configuration. Controller mappings can be disabled for controller mods.
+- Playden-specific JVM defaults omit ZGC, which was isolated as a launch-failure
+  trigger in a tested Vanilla 26.2 configuration; explicit user JVM options
+  remain intact. This does not certify every 26.x release on PS5.
+- The GUI can send validated packages to a paired PS5 receiver over a private
+  LAN, targeting internal import storage or an explicit USB0 destination.
+  Transfers use private staging, hashes and receiver readback, refuse existing
+  destination names, and report progress, speed, ETA and cancellation. A missing
+  final receipt needs inspection before retry because publication may have
+  completed. Package data is authenticated but not encrypted; use a trusted LAN.
+- Receiver Manager offers explicit Start/Stop, six-digit pairing and encrypted
+  startup credentials. The GUI binaries bundle a manifest-verified, exact-source
+  PS5 receiver ELF and can deploy it through an already running compatible PS5
+  ELF loader without a host PS5 SDK, `socat` or `plink.exe`. The loader remains
+  an external prerequisite. The CLI offers `transfer-ps5 --start-receiver` from
+  source; encrypted startup needs its documented optional dependencies.
+- USB queue copying, privacy cleanup, output retention, package validation and
+  compatibility warnings remain available. Source and frozen build gates check
+  contents, provenance, credentials, tests, types and SHA-256 integrity.
+- The desktop build now pins Pillow 13.0.0 for artwork validation after a
+  dependency security audit of the previous pin.
 
-**Build provenance:** Windows and Linux binaries were built and automatically validated from commit `70daa32`. Subsequent commits updated documentation and release infrastructure without changing application functionality.
+## Install and use
 
-**macOS:** Experimental, source-only. No prebuilt macOS application is available. Users can run from source or build their own application using the installation guide.
+After publication, download the appropriate file and `SHA256SUMS` from the
+[GitHub releases page](https://github.com/isaacm0880/Minecraft-Playden-Packager/releases):
 
-See the [installation guide](https://github.com/isaacm0880/Minecraft-Playden-Packager/blob/v0.1.0/docs/INSTALLATION.md),
-including Mac source and standalone application instructions, and the
-[usage guide](https://github.com/isaacm0880/Minecraft-Playden-Packager/blob/v0.1.0/docs/USAGE.md).
+| Host | Planned artifact |
+| --- | --- |
+| Windows x64 | `Minecraft-Playden-Packager-v2.0.0-Windows-x64.zip` |
+| Linux x86_64 | `Minecraft-Playden-Packager-v2.0.0-Linux-x86_64.AppImage` |
 
-Select installed instances, choose an output location, build, then use **Copy to USB**.
-Both USB actions copy every available successful output from the latest queue.
-Privacy cleanup and USB verification are enabled by default. Cleanup of locally
-generated packages is off by default and requires explicit confirmation and
-successful full USB verification. Original Minecraft instances remain untouched.
+Extract the complete Windows folder before running `MinecraftPlaydenPackager.exe`.
+On Linux, make the AppImage executable and use a graphical x86_64 desktop with
+glibc 2.36 or newer; `APPIMAGE_EXTRACT_AND_RUN=1` is available where FUSE cannot
+mount it. Compare the download's SHA-256 with `SHA256SUMS`. Matching hashes check
+integrity, not publisher identity. See [installation](docs/INSTALLATION.md),
+[usage](docs/USAGE.md), [PS5 LAN transfer](docs/PS5_LAN_TRANSFER.md) and
+[Receiver Manager](docs/PS5_RECEIVER_MANAGER.md).
 
-Configure the copied game manually in Playden:
+## Compatibility and known limits
 
-```text
-Playden configuration:
-  Program: java/bin/java.exe
-  Launch arguments: @../../playden.args
+The [compatibility record](docs/COMPATIBILITY.md) distinguishes packaging tests
+from physical PS5 results. Confirmed configurations include Vanilla 1.16,
+Vanilla 1.20.1 startup, Vanilla 26.3, Fabric 1.14.4/1.16 with Loader 0.20.1,
+reported Fabric 1.17.1/1.18.2 with loader versions not recorded, prepared
+Fabric 1.20.1/Loader 0.20.1 startup and Fabric 26.3/Loader 0.20.1.
+Startup-only evidence does not establish world loading or every mod combination.
+Vanilla 1.0 is partially compatible: gameplay and controller input work with its
+Java2D workaround, but its menu flashes and audio is inaudible; world reload is
+unconfirmed. Forge launch packaging is blocked; NeoForge and Quilt are unsupported.
+Older or unlisted Minecraft versions remain best-effort unless individually
+confirmed. Hotwire works with a manual staged-mod installation workaround in the
+[README](README.md#known-limitations-and-workarounds); other recommended mods are
+not implied to have verified Playden compatibility.
 
-Note: Online play limited to offline mode servers, authentication is not yet implemented
-```
+A physical PS5 test of receiver source `b05c77d` confirmed automatic deployment,
+authentication, internal-storage transfer and publication, temporary cleanup and
+authenticated shutdown. USB0 and cancellation have not been physically retested.
+Native Windows/Linux candidate builds and fresh exact-source artifact inspection
+must be completed before publication. Previously successful Minecraft gameplay
+checks need not be repeated solely for this desktop release.
 
-## Compatibility and limitations
+The receiver service does not provide Microsoft sign-in or game authentication,
+and the packager does not provide Minecraft clients or install Playden or the PS5
+ELF loader. Privacy cleanup covers known sensitive files, so inspect packages
+before sharing. Report issues without attaching credentials, worlds, client files
+or populated packages.
 
-Vanilla and installed Fabric packaging are supported where technically possible.
-Vanilla 26.3 and 26.3 with Fabric Loader 0.20.1 without Ixeris have specific PS5
-success reports; this does not certify every modpack. Untested versions use
-best-effort packaging with a warning. Forge is Broken and blocked; NeoForge/Quilt
-launch packaging is unsupported. There is no Microsoft authentication, online
-client acquisition, direct PS5 transfer, helper/payload integration or log collection.
-Internal recipe files remain validation artifacts; Playden configuration is manual.
+## Distribution and provenance
 
-Automated Windows/Linux build, test, content-audit and frozen smoke checks passed
-for the retained binaries. **Manual Windows/Linux desktop, physical USB and PS5
-acceptance tests have not been verified.** These limitations remain documented in
-[acceptance](https://github.com/isaacm0880/Minecraft-Playden-Packager/blob/v0.1.0/docs/ACCEPTANCE.md).
-macOS remains unverified, and its experimental self-built applications are not notarized.
-
-The original archives were not modified or repackaged. Their embedded guide
-contains earlier Mac download planning text; the current installation guide and
-these notes supersede it. Published metadata/audit records preserve the original
-build and pre-publication verification snapshots, including their historical
-publication flags. The version tag identifies the newer approved documentation
-and release-infrastructure commit on `main`; binary metadata identifies `70daa32`.
-
-Source code is MIT licensed. Bundled components retain their own licences and
-notices. Report bugs through the [issue tracker](https://github.com/isaacm0880/Minecraft-Playden-Packager/issues/new/choose);
-review logs and do not upload credentials, game files, worlds or populated packages.
+The packager's own code is MIT licensed; bundled components keep their own
+licences. The PS5 receiver may link GPLv3-or-later PS5 Payload SDK startup code.
+The binary bundle includes the SDK GPL text and receiver notice, but the exact
+corresponding-source delivery must be confirmed before public distribution.
+Qt/PySide, other frozen dependencies and the AppImage runtime require review of
+their actual bundled notices. The origins and redistribution permissions for
+maintainer-supplied artwork also require final confirmation. See
+[third-party notices](THIRD_PARTY.md) and [release provenance](docs/RELEASE.md).

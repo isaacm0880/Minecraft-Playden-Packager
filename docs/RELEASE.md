@@ -1,5 +1,26 @@
 # Release provenance and maintenance
 
+## v2.0.0 candidate (unpublished)
+
+The stable application and GUI version is `2.0.0`. The release candidate uses
+the manual [Windows/Linux desktop workflow](../.github/workflows/desktop-build.yml):
+select the pushed branch and supply its exact 40-character commit as `source_sha`.
+The source approval gate, reproducible receiver build, native ZIP/AppImage builds,
+content audits, frozen smoke tests and pair verifier must all pass. Keep the
+receiver, both platform artifacts and Verified-source-pair report together; they
+must name the same source commit. This workflow does not tag or publish.
+
+The receiver ELF is built once with the pinned SDK and its manifest records
+the exact source commit, receiver source hashes, SDK archive hash, build options
+and ELF SHA-256. Each native builder checks that manifest against its checkout.
+The GUI binaries include receiver notices, SDK GPL text and dynamic Qt libraries.
+Before publication, review the actual bundle inventories, corresponding-source
+delivery for GPL-linked code, AppImage runtime notices and artwork rights.
+The CLI remains a source installation. macOS remains experimental and source-only.
+See [release notes](../RELEASE_NOTES.md), [acceptance](ACCEPTANCE.md) and
+[release preparation](RELEASE-PREPARATION.md) for physical evidence and gaps.
+Do not merge, tag or publish without separate approval.
+
 ## v0.4.0-beta.2: source-only publication
 
 This experimental pre-release is tagged from `feat/ps5-network-transfer` and has

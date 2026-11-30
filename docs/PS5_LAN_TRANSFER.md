@@ -1,12 +1,12 @@
-# PS5 LAN package transfer — v0.4 development
+# PS5 LAN package transfer — v2.0.0 candidate
 
 The PC sends a validated launch package to an explicitly started custom receiver.
 CLI transfer does not deploy a payload. The GUI Receiver Manager deploys only
 on an explicit Start click. Transfers do not execute games, modify Playden's
 managed games, remove local outputs or overwrite an existing import. The owner has successfully transferred and launched packages on a physical PS5.
-The current work focuses on GUI integration and bug fixes; the manual commands
-below remain reference instructions, not a requirement to repeat hardware testing. The published v0.1.0 binaries do not
-include it; run the development source on `feat/ps5-network-transfer`.
+The manual commands below remain reference instructions, not a requirement to
+repeat successful hardware testing. The published v0.1.0 binaries do not
+include it; use the v2.0.0 candidate or a current source checkout.
 
 See [Receiver Manager, six-digit pairing and loader limitations](PS5_RECEIVER_MANAGER.md) for the current GUI workflow. The ELF loader must already be running.
 
@@ -126,9 +126,9 @@ processes with write access to the import root must be trusted. File `fsync`
 must succeed; unsupported directory `fsync` is tolerated. Actual USB durability,
 mount detection, notifications and Playden access permissions need physical tests.
 
-Historical v0.1.0 release manifests, checksums and source approval remain intact.
-The existing release gate intentionally rejects these new development sources
-until a separate release review. No v0.4 binary release is produced here.
+Historical v0.1.0 release manifests and checksums remain intact. The v2.0.0
+candidate has its own exact-source approval and Windows/Linux binary gate;
+neither source tests nor the earlier v0.4.0-beta.2 tag are v2.0.0 artifacts.
 
 
 ## CLI progress
@@ -240,12 +240,10 @@ manual recovery and the limits of the SDK loader's raw TCP transport.
 
 ### CachyOS / KDE regression check
 
-Run the development GUI using `python -m minecraft_playden gui` after installing
-`.[dev,gui]`. Published v0.1.0 binaries do not contain these fixes. The historical
-v0.1 release source-approval gate deliberately blocks a new AppImage from this
-unreleased branch; it has not been changed. AppImage folder-launch environment
-and helper failures have regression coverage, but native acceptance of a new
-AppImage awaits a separately approved desktop build.
+Run the current GUI using `python -m minecraft_playden gui` after installing
+`.[dev,gui]`. Published v0.1.0 binaries do not contain these fixes. AppImage
+folder-launch environment and helper failures have regression coverage; native
+acceptance of the v2.0.0 AppImage is a separate release check.
 
 - Build one package into a path containing spaces. Use **Open Output Folder**
   in both the completion dialog and main window; Dolphin should open the exact

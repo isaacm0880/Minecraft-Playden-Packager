@@ -95,9 +95,9 @@ def test_pair_workflow_has_only_the_two_official_binary_targets():
     assert 'build_macos:' not in text
 
 
-def test_current_beta_candidate_names_follow_the_build_metadata(tmp_path):
-    windows, linux = candidates(tmp_path, '0.4.0b2')
-    assert verify(windows, linux, SOURCE)['version'] == '0.4.0b2'
+def test_current_stable_candidate_names_follow_the_build_metadata(tmp_path):
+    windows, linux = candidates(tmp_path, '2.0.0')
+    assert verify(windows, linux, SOURCE)['version'] == '2.0.0'
 
 
 def test_windows_linux_scanner_context_verifies_only_selected_artifacts(tmp_path):

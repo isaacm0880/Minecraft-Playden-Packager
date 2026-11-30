@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## v2.0.0 — release candidate (unpublished)
+
+Stable version after the source-only v0.2.0-beta.1 and v0.4.0-beta.2 milestones.
+Windows x64 portable ZIP and Linux x86_64 AppImage are the planned binaries;
+macOS remains source-only and unverified. Candidate builds and final acceptance
+are tracked separately from the historical results below.
+
+- Set application, GUI, package metadata and binary artifact identity to `2.0.0`.
+- Update the pinned Pillow runtime to 13.0.0 after the release security audit.
+- Add Recommended Mods and the Hotwire staged-installation workaround to the README.
+- Keep confirmed Minecraft/loader and PS5 receiver results distinct from untested
+  versions, mods, USB0 transfers and cancellation.
 
 - The candidate workflow builds only a Windows x64 portable ZIP and Linux
   x86_64 AppImage from one approved source commit. macOS remains source-build
