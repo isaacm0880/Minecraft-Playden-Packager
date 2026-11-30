@@ -1,6 +1,7 @@
 """PySide6 desktop frontend for read-only local import and the shared exporter."""
 import sys
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -8,26 +9,31 @@ from PySide6.QtCore import QByteArray, QSettings, QSignalBlocker, QThread, QTime
 from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QComboBox, QLayout,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .desktop import ValidatedPackage, LocalBuildRequest, suggest_output, check_package, selection_readiness, offline_player_name, BuildRecord, queue_summary
+from .desktop import ValidatedPackage, LocalBuildRequest, suggest_output, check_package, selection_readiness, offline_player_name, BuildRecord, queue_summary, prepare_existing_package, unique_output, sanitise_name
 from .compatibility import Status, UNTESTED_WARNING
 from . import __version__
 from .discovery import DiscoveryResult, Installation, discover
 from .exporter import INSTRUCTIONS
 from .progress import Progress, ProgressCallback
 from .formatting import format_size
+from .transfer_timing import ThroughputEstimator, eta_text
 from .branding import application_icon, configure_desktop_identity, DESKTOP_ID
 
-from .gui_components import Task, CompletionDialog, DriveDialog, SpaceDialog, QueueCompletionDialog
+from .gui_receiver import ReceiverManager
+from .gui_components import AdvancedSection, Task, CompletionDialog, DriveDialog, SpaceDialog, QueueCompletionDialog
 from .operations import CancellationToken
 from .cleanup import GeneratedOutput
+from .desktop_integration import open_system_folder, needs_system_opener
 from .usb_queue import UsbRecord, TransferCandidate, transfer_candidates, plan_transfers, usb_summary
 from .volumes import DriveTarget
 from .transfer import TransferRequest, TransferResult, InsufficientSpace
+from .network_transfer import NetworkRequest, NetworkResult, run_network_queue
+from .network_protocol import ROOTS, lan_address, safe_relative
 
 
 class PathDelegate(QStyledItemDelegate):
@@ -49,13 +55,13 @@ class InstallationItem(QTableWidgetItem):
                 return tuple((0, int(part)) if part.isdecimal() else (1, part.casefold())
                              for part in re.split(r'([0-9]+)', value))
             return natural(self.text()) < natural(other.text())
-        return self.text().casefold() < other.text().casefold()
+        return (self.text().casefold(), self.toolTip().casefold()) < (other.text().casefold(), other.toolTip().casefold())
 
 
 class MainWindow(QMainWindow):
     def __init__(self, cache: Path, paths: list[Path]):
         super().__init__()
-        self.setWindowTitle(f'Minecraft Playden Packager {__version__} — Preview')
+        self.setWindowTitle(f'Minecraft Playden Packager {__version__}')
         self.setWindowIcon(application_icon())
         self.resize(1080, 760)
         self.paths = list(paths)
@@ -87,26 +93,37 @@ class MainWindow(QMainWindow):
         self.completed_package: ValidatedPackage | None = None
         self.last_transfer: TransferRequest | None = None
         self.transfer_verified = True
+        self.network_results: tuple[NetworkResult, ...] = ()
+        self._output_selection: tuple[Path, str] | None = None
+        self.network_confirmation: QMessageBox | None = None
+        self.transfer_estimator = ThroughputEstimator()
+        self._last_receiver_log = ''
+        self.folder_openers: list[object] = []
         self.space_dialog: SpaceDialog | None = None
         self.transfer_retry_available = False
         self.pending_dialog: tuple[Path, bool] | None = None
         self.completion_dialog: CompletionDialog | None = None
         self.last_stage = ''
+        self._last_transfer_event: Progress | None = None
+        self.eta_timer = QTimer(self)
+        self.eta_timer.setInterval(1000)
+        self.eta_timer.timeout.connect(self.refresh_transfer_estimate)
+        self.eta_timer.start()
         self.build_output: Path | None = None
         self._suggested_output = ''
         self._output_is_manual = False
         self._preferred_path: Path | None = None
+        self._fabric_selection: tuple = ()
+        self._prepare_fabric_requested = True
         self.settings = QSettings('MinecraftPlayden', 'Packager')
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setSpacing(4)
-        title = QLabel('Package a local Minecraft Java installation for Playden')
+        title = QLabel('Minecraft → Playden')
         title.setStyleSheet('font-size: 20px; font-weight: bold;')
         title.setWordWrap(True)
         layout.addWidget(title)
-        description = QLabel('Package a local Vanilla or Fabric installation for Windows x64 on Playden. '
-                             'Mods, custom files and worlds are preserved by default. Public dependencies and Windows Java '
-                             'may need downloads. Your source stays untouched. Select multiple rows with Ctrl/Cmd or Shift to build in sequence.')
+        description = QLabel('Select an instance, choose a package folder, then build and transfer to PS5. Your original instance stays untouched.')
         description.setWordWrap(True)
         layout.addWidget(description)
         buttons = QHBoxLayout()
@@ -123,6 +140,8 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(['Instance', 'Launcher', 'Version', 'Source folder', 'Client JAR', 'Mod loader', 'Status'])
         self.table.setMinimumHeight(220)
+        self.table.setColumnHidden(3, True)
+        self.table.setColumnHidden(4, True)
         self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -159,7 +178,6 @@ class MainWindow(QMainWindow):
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(8)
-        self.splitter.setToolTip('Drag the divider to resize the installation list and package settings.')
         self.splitter.addWidget(self.table)
         layout.addWidget(self.splitter, 1)
         self.details_scroll = QScrollArea()
@@ -168,19 +186,25 @@ class MainWindow(QMainWindow):
         self.details_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         details = QWidget()
         details_layout = QVBoxLayout(details)
+        details_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         details_layout.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.build_advanced = AdvancedSection('Build advanced options')
+        self.show_paths = QCheckBox('Show source and client paths in the instance list')
+        self.show_paths.toggled.connect(self.show_technical_paths)
+        self.build_advanced.form.addRow(self.show_paths)
+        self.local_management = AdvancedSection('Local package management')
         self.source_path = QLineEdit()
         self.version = QLineEdit()
         self.client_path = QLineEdit()
         self.loader = QLineEdit()
         for field in (self.source_path, self.version, self.client_path, self.loader):
             field.setReadOnly(True)
-        form.addRow('Selected source', self.source_path)
-        form.addRow('Base Minecraft version', self.version)
-        form.addRow('Local client JAR', self.client_path)
-        form.addRow('Mod loader', self.loader)
+        self.build_advanced.form.addRow('Selected source', self.source_path)
+        self.build_advanced.form.addRow('Base Minecraft version', self.version)
+        self.build_advanced.form.addRow('Local client JAR', self.client_path)
+        self.build_advanced.form.addRow('Mod loader', self.loader)
         self.output = QLineEdit()
         self.output.setPlaceholderText('Choose a new, non-existing package folder')
         self.output_button = QPushButton('Choose output…')
@@ -193,29 +217,94 @@ class MainWindow(QMainWindow):
         cache_row = QHBoxLayout()
         cache_row.addWidget(self.cache)
         cache_row.addWidget(self.cache_button)
-        form.addRow('Download cache', cache_row)
+        self.build_advanced.form.addRow('Download cache', cache_row)
+        self.allow_runtime_download = QCheckBox('Allow Windows Java runtime download if missing')
+        self.allow_runtime_download.setToolTip('Prefer an installed or cached matching Windows x64 runtime. '
+                                              'Enabling this permits a verified Temurin runtime download for this build queue.')
+        self.allow_runtime_download.setChecked(bool(self.settings.value("build/runtimeDownload", True, type=bool)))
+        self.build_advanced.form.addRow(self.allow_runtime_download)
+        self.offline = QCheckBox("Offline: use local and cached files only")
+        self.offline.setChecked(bool(self.settings.value("build/offline", False, type=bool)))
+        self.build_advanced.form.addRow(self.offline)
+        self.prepare_fabric = QCheckBox('Prepare Fabric for Playden')
+        self.prepare_fabric.setToolTip("Prepares Fabric's game files before transfer to avoid first-launch remapping issues on Playden.")
+        self.build_advanced.form.addRow(self.prepare_fabric)
+        self.remap_java = QLineEdit(str(self.settings.value('preparation/java', '')))
+        self.remap_java.setPlaceholderText('Automatic: host-native JDK 17+ with compiler module')
+        self.remap_java.setToolTip('Host preparation Java executable. Separate from the Windows runtime packaged for PS5; no Wine or downloads.')
+        self.remap_java_button = QPushButton('Choose Java…')
+        java_row = QHBoxLayout()
+        java_row.addWidget(self.remap_java)
+        java_row.addWidget(self.remap_java_button)
+        self.build_advanced.form.addRow('Host preparation JDK', java_row)
         self.privacy_cleanup = QCheckBox('Privacy cleanup (recommended)')
-        self.privacy_cleanup.setChecked(True)
+        self.privacy_cleanup.setChecked(bool(self.settings.value("build/privacyCleanup", True, type=bool)))
+        self.build_advanced.form.addRow(self.privacy_cleanup)
         self.privacy_cleanup.setToolTip('Remove known credentials, sessions and personal identifiers from the package copy. '
                                         'Worlds and ordinary mod settings are preserved. Unknown secrets need manual review.')
+        self.controller_layout = QCheckBox('Use Minecraft keyboard/mouse controller layout')
+        self.controller_layout.setChecked(bool(self.settings.value('build/controllerLayout', True, type=bool)))
+        self.controller_layout.setToolTip('Include the built-in Minecraft layout in the Playden recipe. '
+                                          'Turn off for Controlify or other controller mods. Assumes default Minecraft keybinds.')
+        form.addRow(self.controller_layout)
+        self.icon_artwork = QLineEdit(str(self.settings.value('artwork/icon', '')))
+        self.background_artwork = QLineEdit(str(self.settings.value('artwork/background', '')))
+        self.artwork_buttons: list[QPushButton] = []
+        for label, field, key in (('Playden icon', self.icon_artwork, 'icon'),
+                                  ('Playden background', self.background_artwork, 'background')):
+            field.setPlaceholderText('Automatic artwork for selected loader')
+            field.setToolTip('Optional PNG. Empty selects bundled artwork for the detected loader, '
+                             'with Minecraft artwork as fallback. Playden crops and scales the picture.')
+            choose, reset = QPushButton('Choose PNG…'), QPushButton('Use default')
+            row = QHBoxLayout()
+            row.addWidget(field)
+            row.addWidget(choose)
+            row.addWidget(reset)
+            self.build_advanced.form.addRow(label, row)
+            choose.clicked.connect(lambda checked=False, target=field: self.choose_artwork(target))
+            reset.clicked.connect(lambda checked=False, target=field: target.clear())
+            field.textChanged.connect(lambda value, setting=key: self.settings.setValue('artwork/' + setting, value))
+            field.textChanged.connect(self.update_build_button)
+            self.artwork_buttons.extend((choose, reset))
         self.username = QLineEdit(offline_player_name(self.settings.value('player/offlineName', 'Player')))
         self.save_offline_name(self.username.text())
         self.username.setToolTip('Remembered for this user on this device. Offline display name only; this does not sign in or enable authenticated services.')
         form.addRow('Offline player name', self.username)
+        form.addRow(self.build_advanced)
+        self.receiver_manager = ReceiverManager(self.settings, self)
+        self.ps5_host = self.receiver_manager.host
+        form.addRow(self.receiver_manager)
+        self.ps5_destination = QComboBox()
+        self.ps5_destination.addItem('Internal storage (default)', 'internal')
+        self.ps5_destination.addItem('USB0 storage', 'usb0')
+        saved_destination = self.settings.value('transfer/destination', 'internal')
+        destination_index = self.ps5_destination.findData(saved_destination)
+        self.ps5_destination.setCurrentIndex(max(0, destination_index))
+        self.ps5_destination.setToolTip('LAN destination remembered per user. USB0 never falls back to internal storage.')
+        form.addRow('PS5 transfer destination', self.ps5_destination)
+        self.ps5_pipeline = QCheckBox('Pipeline files (experimental)')
+        self.ps5_pipeline.setChecked(bool(self.settings.value('transfer/pipelineFiles', False, type=bool)))
+        self.ps5_pipeline.setToolTip('Optional file pipelining. Disabled by default; buffered receiver reads are the normal protocol.')
+        self.transfer_advanced = self.receiver_manager.advanced
+        self.transfer_advanced.toggle.setText('Transfer advanced options')
+        self.transfer_advanced.form.addRow('LAN protocol', self.ps5_pipeline)
+        receiver_note = QLabel('Build locally → Send to PS5 (LAN) → Playden: Play from Import Folder. '
+                              'Start Receiver requires an already running PS5 ELF loader. '
+                              'Copy to USB writes to a drive attached to this computer.')
+        receiver_note.setWordWrap(True)
+        form.addRow(receiver_note)
         details_layout.addLayout(form)
         self.cleanup_after_usb = QCheckBox('Remove local generated package after verified USB copy (ask first)')
         self.cleanup_after_usb.setChecked(False)
         self.cleanup_after_usb.setToolTip('Off by default each session. Requires full checksum verification and explicit path confirmation. Original instances are never removed.')
-        details_layout.addWidget(self.cleanup_after_usb)
-        options_row = QHBoxLayout()
-        options_row.addWidget(self.privacy_cleanup)
-        layout.addLayout(options_row)
+        details_layout.addWidget(self.local_management)
+        self.local_management.form.addRow(self.cleanup_after_usb)
         self.queue_table = QTableWidget(0, 3)
         self.queue_table.setHorizontalHeaderLabels(['Instance', 'Progress / result / error', 'Output'])
         self.queue_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue_table.setMaximumHeight(140)
-        self.queue_table.setToolTip('Select a successful result to open or copy that package using the buttons below.')
+        self.queue_table.setToolTip('Select a successful result to open that package. Copy/send processes all successful packages in this build queue.')
         self.queue_table.itemSelectionChanged.connect(self.select_queue_result)
         self.queue_table.setMinimumHeight(60)
         self.queue_table.hide()
@@ -238,11 +327,18 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         self.open_output_button = QPushButton('Open Output Folder')
         self.copy_usb_button = QPushButton('Copy to USB')
+        self.copy_ps5_button = QPushButton('Send to PS5 (LAN)')
         self.retry_usb_button = QPushButton('Retry USB Transfer')
         self.cancel_button = QPushButton('Cancel Operation')
-        for button in (self.open_output_button, self.copy_usb_button, self.retry_usb_button, self.cancel_button):
+        for button in (self.open_output_button, self.copy_usb_button, self.copy_ps5_button, self.retry_usb_button, self.cancel_button):
             actions.addWidget(button)
         layout.addLayout(actions)
+        self.prepare_existing_button = QPushButton('Prepare Fabric…')
+        self.prepare_existing_button.setEnabled(False)
+        self.local_management.form.addRow(self.prepare_existing_button)
+        self.fabric_package_status = QLabel()
+        self.fabric_package_status.setWordWrap(True)
+        details_layout.addWidget(self.fabric_package_status)
         self.completed_label = QLabel('No validated package built in this session yet.')
         self.completed_label.setTextFormat(Qt.TextFormat.PlainText)
         self.completed_label.setWordWrap(True)
@@ -270,10 +366,11 @@ class MainWindow(QMainWindow):
         instructions = QLabel(INSTRUCTIONS)
         instructions.setTextFormat(Qt.TextFormat.PlainText)
         instructions.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        details_layout.addWidget(instructions)
+        self.local_management.form.addRow(instructions)
         details_layout.addStretch()
         self.details_scroll.setWidget(details)
         self.splitter.addWidget(self.details_scroll)
+        self.splitter.handle(1).setToolTip('Drag the divider to resize the installation list and package settings.')
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 2)
         self.splitter.setSizes([280, 180])
@@ -288,11 +385,16 @@ class MainWindow(QMainWindow):
         self.scan_button.clicked.connect(self.scan)
         self.folder_button.clicked.connect(self.add_folder)
         self.validate_button.clicked.connect(self.validate_existing)
+        self.prepare_existing_button.clicked.connect(self.prepare_existing)
+        self.remap_java_button.clicked.connect(self.choose_remap_java)
+        self.prepare_fabric.toggled.connect(self.fabric_preparation_toggled)
+        self.remap_java.textChanged.connect(self.save_remap_java)
         self.output_button.clicked.connect(self.choose_output)
         self.cache_button.clicked.connect(self.choose_cache)
         self.build_button.clicked.connect(self.start_build)
         self.open_output_button.clicked.connect(self.open_output_folder)
         self.copy_usb_button.clicked.connect(self.copy_to_usb)
+        self.copy_ps5_button.clicked.connect(self.copy_to_ps5)
         self.retry_usb_button.clicked.connect(self.retry_transfer)
         self.cancel_button.clicked.connect(self.cancel_operation)
         self.table.itemSelectionChanged.connect(self.selection_changed)
@@ -300,10 +402,54 @@ class MainWindow(QMainWindow):
         self.output.textEdited.connect(self.output_edited)
         self.cache.textChanged.connect(self.update_build_button)
         self.privacy_cleanup.toggled.connect(self.update_build_button)
+        self.ps5_destination.currentIndexChanged.connect(self.save_ps5_destination)
+        self.ps5_host.textChanged.connect(self.save_ps5_host)
+        self.receiver_manager.credentials_changed.connect(self.update_build_button)
+        self.receiver_manager.state_changed.connect(self.receiver_state_changed)
+        self.allow_runtime_download.toggled.connect(lambda value: self.settings.setValue('build/runtimeDownload', value))
+        self.offline.toggled.connect(lambda value: self.settings.setValue('build/offline', value))
+        self.privacy_cleanup.toggled.connect(lambda value: self.settings.setValue('build/privacyCleanup', value))
+        self.controller_layout.toggled.connect(lambda value: self.settings.setValue('build/controllerLayout', value))
+        self.ps5_pipeline.toggled.connect(lambda checked: self.settings.setValue('transfer/pipelineFiles', checked))
         self.username.textChanged.connect(self.offline_name_changed)
         self.username.editingFinished.connect(self.normalise_offline_name)
         self.update_build_button()
         QTimer.singleShot(0, self.scan)
+
+    def show_technical_paths(self, shown: bool) -> None:
+        for column in (3, 4):
+            self.table.setColumnHidden(column, not shown)
+
+    @Slot(str)
+    def receiver_state_changed(self, state: str) -> None:
+        detail = self.receiver_manager.error.text()
+        if state == 'Unknown' and not detail:
+            return
+        message = f'PS5 receiver: {state}' + (' — ' + detail if detail else '')
+        if message != self._last_receiver_log:
+            self.log.appendPlainText(message)
+            self._last_receiver_log = message
+
+    @Slot(int)
+    def save_ps5_destination(self, index: int) -> None:
+        destination = self.ps5_destination.itemData(index)
+        if destination not in ('internal', 'usb0'):
+            return
+        self.settings.setValue('transfer/destination', destination)
+        self.settings.sync()
+
+    @Slot(str)
+    def save_ps5_host(self, host: str) -> None:
+        if not host.strip():
+            self.settings.remove('transfer/host')
+        else:
+            try:
+                self.settings.setValue('transfer/host', lan_address(host.strip()))
+            except ValueError:
+                self.update_build_button()
+                return
+        self.settings.sync()
+        self.update_build_button()
 
     def save_offline_name(self, name: str) -> None:
         self.settings.setValue('player/offlineName', offline_player_name(name))
@@ -350,13 +496,28 @@ class MainWindow(QMainWindow):
         self.source_path.setToolTip(self.source_path.text())
         self.client_path.setToolTip(self.client_path.text())
         self.loader.setText(installation.loader_label if installation else '')
-        if installation and not self._output_is_manual and (not self.output.text().strip() or self.output.text() == self._suggested_output):
+        selection_key = (installation.instance, installation.version) if installation else None
+        changed_instance = installation is not None and selection_key != self._output_selection
+        if installation and (changed_instance or (not self._output_is_manual and (not self.output.text().strip() or self.output.text() == self._suggested_output))):
             try:
-                self._suggested_output = str(suggest_output(installation))
+                suggested = suggest_output(installation)
+                if self.output.text().strip():
+                    suggested = unique_output(Path(self.output.text()).expanduser().parent / sanitise_name(installation.name))
+                self._suggested_output = str(suggested)
+                self._output_selection = selection_key
+                self._output_is_manual = False
                 self.output.setText(self._suggested_output)
             except (OSError, ValueError, RuntimeError):
                 # Keep manual output selection available if no safe suggestion can be made.
                 pass
+        selected = self.selected_installations()
+        key = tuple(sorted((str(item.instance), item.version, tuple((loader.name, loader.version) for loader in item.loaders), str(item.needs_fabric_preparation)) for item in selected))
+        if key != self._fabric_selection:
+            self._fabric_selection = key
+            self._prepare_fabric_requested = True
+            relevant = any(len(item.loaders) == 1 and item.loaders[0].name == 'Fabric' and item.needs_fabric_preparation is not False for item in selected)
+            with QSignalBlocker(self.prepare_fabric):
+                self.prepare_fabric.setChecked(relevant)
         self.update_build_button()
 
     @Slot()
@@ -370,28 +531,48 @@ class MainWindow(QMainWindow):
                 identity = self.table.item(row, 0)
                 status = self.table.item(row, 6)
                 if identity is not None and status is not None:
-                    label = identity.data(Qt.ItemDataRole.UserRole).compatibility.label
+                    compatibility = identity.data(Qt.ItemDataRole.UserRole).compatibility
+                    label = compatibility.label
                     if status.text() != label:
                         status.setText(label)
-                        status.setToolTip(label)
+                    status.setToolTip(compatibility.details)
             self.table.setSortingEnabled(sorting)
         request, reason = self.build_request()
         self.build_button.setEnabled(request is not None)
         self.build_button.setText(f'Build {len(self.selected_installations())} packages' if len(self.selected_installations()) > 1 else 'Build Playden package')
         self.build_button.setToolTip(reason or 'Build this selected local installation.')
         explanation = 'Ready to build. Each instance is validated independently. For multiple rows, output folders use instance names under the displayed output parent.'
-        notices = '\n'.join(f'{installation.name}: {installation.compatibility.label}'
+        notices = '\n'.join(f'{installation.name}: {installation.compatibility.details}'
                             for installation in self.selected_installations())
         self.build_reason.setText(('Build disabled: ' + reason if reason else explanation) + ('\n' + notices if notices else ''))
         self.username.setEnabled(not self.busy())
+        relevant = any(len(item.loaders) == 1 and item.loaders[0].name == 'Fabric' and item.needs_fabric_preparation is not False for item in self.selected_installations())
+        self.prepare_fabric.setEnabled(not self.busy() and relevant)
+        state = self.completed_package.preparation if self.completed_package else None
+        self.prepare_existing_button.setEnabled(not self.busy() and state is not None and state.required and not state.prepared)
+        self.prepare_existing_button.setToolTip(str(self.completed_package.path) if self.completed_package else 'Validate an existing Fabric package first.')
+        self.fabric_package_status.setText(state.message if state is not None and self.completed_package is not None and self.completed_package.kind == 'launch-package' else '')
         open_path = self.output_view if self.output_view is not None else (self.completed_package.path if self.completed_package else None)
         self.open_output_button.setEnabled(not self.busy() and open_path is not None and open_path.is_dir())
         transferable = any(not candidate.skip_reason for candidate in self.usb_candidates())
         self.copy_usb_button.setEnabled(not self.busy() and transferable)
+        candidates = [c for c in self.usb_candidates() if not c.skip_reason]
+        network_ready = False
+        try:
+            lan_address(self.ps5_host.text().strip())
+            if not self.receiver_manager.ready:
+                raise ValueError('Receiver is busy; finish its active transfer first.' if self.receiver_manager.state == 'Running' else 'Start or pair with the receiver first.')
+            for candidate in candidates:
+                safe_relative(candidate.source.name, package=True)
+            network_ready = True
+        except ValueError:
+            pass
+        self.copy_ps5_button.setEnabled(not self.busy() and transferable and network_ready)
+        self.copy_ps5_button.setToolTip('Start Receiver or enter the six-digit code and Pair, then send validated packages. Local files are retained.')
         if self.queue_dialog is not None and self.queue_dialog.copy_button is not None:
             self.queue_dialog.copy_button.setEnabled(not self.busy() and transferable)
         self.retry_usb_button.setEnabled(not self.busy() and self.last_transfer is not None and self.transfer_retry_available)
-        self.cancel_button.setEnabled(self.busy() and self.operation in ('build', 'transfer', 'validate', 'cleanup') and not self.cancellation.cancelled)
+        self.cancel_button.setEnabled(self.busy() and self.operation in ('build', 'prepare', 'transfer', 'network', 'validate', 'cleanup') and not self.cancellation.cancelled)
 
     def build_request(self) -> tuple[LocalBuildRequest | None, str]:
         requests, reason = self.build_requests()
@@ -399,15 +580,24 @@ class MainWindow(QMainWindow):
 
     def build_requests(self) -> tuple[list[LocalBuildRequest], str]:
         return selection_readiness(self.selected_installations(), self.output.text(), self.cache.text(), self.busy(),
-                                   username=offline_player_name(self.username.text()), privacy_cleanup=self.privacy_cleanup.isChecked())
+                                   username=offline_player_name(self.username.text()), privacy_cleanup=self.privacy_cleanup.isChecked(),
+                                   controller_layout=self.controller_layout.isChecked(),
+                                   icon_artwork=Path(self.icon_artwork.text().strip()).expanduser() if self.icon_artwork.text().strip() else None,
+                                   background_artwork=Path(self.background_artwork.text().strip()).expanduser() if self.background_artwork.text().strip() else None,
+                                   allow_runtime_download=self.allow_runtime_download.isChecked(), offline=self.offline.isChecked(), prepare_fabric=self._prepare_fabric_requested,
+                                   remap_java=Path(self.remap_java.text().strip()).expanduser() if self.remap_java.text().strip() else None)
 
     def confirm_untested(self, requests: list[LocalBuildRequest]) -> bool:
         untested = [request.installation for request in requests
-                    if request.installation.compatibility.status == Status.UNTESTED]
+                    if request.installation.compatibility.status in (Status.UNTESTED, Status.RETEST, Status.PARTIAL)]
         if not untested:
             return True
         names = '\n'.join(f'• {item.name} ({item.loader_label}, {item.version})' for item in untested)
-        answer = QMessageBox.warning(self, 'Build untested versions?', UNTESTED_WARNING + '\n\n' + names,
+        warning = ('A selected configuration has a confirmed PS5 launch failure. Headless-prepared packages require physical retesting; no fix is PS5-verified.'
+                   if any(item.compatibility.status == Status.RETEST for item in untested) else
+                   'A selected configuration works only partially on PS5. Check its compatibility details before building.'
+                   if any(item.compatibility.status == Status.PARTIAL for item in untested) else UNTESTED_WARNING)
+        answer = QMessageBox.warning(self, 'Build untested versions?', warning + '\n\n' + names,
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                      QMessageBox.StandardButton.No)
         return answer == QMessageBox.StandardButton.Yes
@@ -431,10 +621,14 @@ class MainWindow(QMainWindow):
             self.use_build_queue = True
             if len(self.build_records) > 1:
                 self.completed_label.setText(queue_summary(self.build_records))
-                self.output_view = self.build_records[0].request.output.parent
+                self.output_view = package.path
             else:
                 self.completed_label.setText(f'Validated package: {package.path}')
                 self.output_view = package.path
+            self.update_build_button()
+        else:
+            self.output_view = None
+            self.completed_package = None
             self.update_build_button()
 
     def queue_status(self, text: str, package: ValidatedPackage | None = None) -> None:
@@ -448,12 +642,15 @@ class MainWindow(QMainWindow):
 
     def operation_controls(self) -> tuple[QWidget, ...]:
         return (self.scan_button, self.folder_button, self.validate_button, self.output_button,
-                self.cache_button, self.output, self.cache, self.table, self.privacy_cleanup, self.username, self.cleanup_after_usb)
+                self.cache_button, self.output, self.cache, self.table, self.privacy_cleanup, self.allow_runtime_download, self.username, self.controller_layout, self.icon_artwork, self.background_artwork, *self.artwork_buttons,
+                self.prepare_fabric, self.remap_java, self.remap_java_button, self.prepare_existing_button,
+                self.cleanup_after_usb, self.ps5_destination, self.receiver_manager, self.offline, self.ps5_pipeline)
 
     def start_task(self, operation: str, work: Callable[[ProgressCallback], object]) -> None:
         if self.busy():
             return
         self.operation = operation
+        self.transfer_estimator = ThroughputEstimator()
         self.outcome = 'running'
         self.pending_dialog = None
         self.worker_thread = QThread(self)
@@ -576,8 +773,67 @@ class MainWindow(QMainWindow):
             self.status.setText('Checking package inventory and launch configuration…')
             self.start_task('validate', lambda progress: check_package(Path(folder), progress, self.cancellation))
 
+    @Slot(bool)
+    def fabric_preparation_toggled(self, enabled: bool) -> None:
+        self._prepare_fabric_requested = enabled
+        self.update_build_button()
+
+    def choose_artwork(self, target: QLineEdit) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, 'Choose Playden artwork PNG', target.text(), 'PNG pictures (*.png)')
+        if filename:
+            target.setText(filename)
+
+    @Slot(str)
+    def save_remap_java(self, value: str) -> None:
+        if value.strip():
+            self.settings.setValue('preparation/java', value.strip())
+        else:
+            self.settings.remove('preparation/java')
+
+    @Slot()
+    def choose_remap_java(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, 'Choose host-native JDK 17+ Java executable', self.remap_java.text())
+        if filename:
+            self.remap_java.setText(filename)
+
+    @Slot()
+    def prepare_existing(self) -> None:
+        if self.busy() or self.completed_package is None:
+            return
+        package = self.completed_package
+        if package.preparation is None or not package.preparation.required or package.preparation.prepared:
+            return
+        folder = QFileDialog.getExistingDirectory(self, 'Choose parent folder for a separate prepared package', str(package.path.parent))
+        if not folder:
+            return
+        output = unique_output(Path(folder) / (package.name + ' Prepared'))
+        java = Path(self.remap_java.text().strip()).expanduser() if self.remap_java.text().strip() else None
+        self.cancellation = CancellationToken()
+        self.last_stage = ''
+        self.status.setText('Preparing a separate Fabric package; original files are retained…')
+        self.start_task('prepare', lambda progress: prepare_existing_package(package.path, output, java, progress, self.cancellation))
+
+    def confirm_unprepared_transfer(self, paths: list[Path]) -> bool:
+        packages = [record.package for record in self.build_records if record.package is not None]
+        if self.completed_package is not None:
+            packages.append(self.completed_package)
+        unprepared = {str(package.path) for package in packages if package.path in paths and package.preparation is not None
+                      and package.preparation.required and not package.preparation.prepared}
+        if not unprepared:
+            return True
+        answer = QMessageBox.warning(self, 'Transfer unprepared Fabric?',
+                                     'Fabric preparation is required for these packages. They may fail during first-launch remapping on Playden. '
+                                     'Use Prepare Fabric first, or transfer the legacy package for troubleshooting.\n\n' + '\n'.join(sorted(unprepared)),
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def refresh_transfer_estimate(self) -> None:
+        if self.busy() and self._last_transfer_event is not None and self.last_stage in ('network-send', 'transfer-copy'):
+            self.task_progress(self._last_transfer_event)
+
     @Slot(object)
     def task_progress(self, event: Progress) -> None:
+        self._last_transfer_event = event
         usb_record = self.current_usb_record()
         if self.usb_batch_active and usb_record is not None:
             usb_record.detail = event.message + (f' ({event.completed}/{event.total})' if event.total else '')
@@ -587,7 +843,16 @@ class MainWindow(QMainWindow):
             fraction = event.completed / event.total if event.total else 0
             percent = min(100, max(0, int(fraction * 100)))
             percentage = f' {percent}%' if event.total is not None else ''
-            self.status.setText(f'{event.message}{percentage} — {format_size(event.bytes_copied)} / {format_size(event.bytes_total)} copied — {event.current_file}')
+            unit = 'verified' if event.stage == 'network-verify' else 'sent' if event.stage.startswith('network-') else 'copied'
+            timing = ''
+            if event.stage in ('network-send', 'transfer-copy'):
+                if self.last_stage != event.stage:
+                    self.transfer_estimator = ThroughputEstimator()
+                estimate = self.transfer_estimator.update(event.bytes_copied or 0, event.bytes_total, time.monotonic())
+                speed = f'{format_size(int(estimate.rate))}/s' if estimate.rate is not None else 'measuring speed'
+                timing = ' — stalled; waiting for data' if estimate.stalled else f' — {speed} — ETA {eta_text(estimate.eta)}'
+            message = re.sub(r' — [0-9.]+ MiB/s$', '', event.message) if event.stage == 'network-send' else event.message
+            self.status.setText(f'{message}{percentage} — {format_size(event.bytes_copied)} / {format_size(event.bytes_total)} {unit}{timing} — {event.current_file}')
             if self.usb_batch_active and usb_record is not None:
                 self.status.setText(f'{usb_record.candidate.name}: ' + self.status.text())
             self.status.setToolTip(self.status.text())
@@ -618,7 +883,16 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def task_result(self, result: object) -> None:
-        if self.operation == 'scan':
+        if self.operation == 'network':
+            if not isinstance(result, tuple) or not result or not all(isinstance(item, NetworkResult) for item in result):
+                self.task_error('Receiver did not confirm publication; local outputs retained.')
+                return
+            self.network_results = result
+            self.outcome = 'succeeded'
+            summary = f'PS5 LAN: {len(result)} package(s) verified and publication confirmed. Local outputs retained. Open Playden → Play from Import Folder:\n\n' + '\n'.join(item.destination for item in result)
+            self.status.setText(summary)
+            self.log.appendPlainText(summary)
+        elif self.operation == 'scan':
             assert isinstance(result, DiscoveryResult)
             previous = self.selected_installation()
             preferred = self._preferred_path or (previous.instance if previous else None)
@@ -639,7 +913,7 @@ class MainWindow(QMainWindow):
                               installation.compatibility.label]
                     for col, value in enumerate(values):
                         item = InstallationItem(value, version=col == 2)
-                        item.setToolTip(value)
+                        item.setToolTip(installation.compatibility.details if col == 6 else value)
                         if col == 0:
                             item.setData(Qt.ItemDataRole.UserRole, installation)
                         self.table.setItem(row, col, item)
@@ -673,7 +947,7 @@ class MainWindow(QMainWindow):
                         self.table.scrollToItem(row_item)
                         break
             self.selection_changed()
-        elif self.operation in ('build', 'validate'):
+        elif self.operation in ('build', 'validate', 'prepare'):
             if not isinstance(result, ValidatedPackage) or (self.operation == 'build' and result.path != self.build_output):
                 self.task_error('Build returned without a validated package result; success was not reported.')
                 return
@@ -695,16 +969,20 @@ class MainWindow(QMainWindow):
                 self.usb_table.hide()
                 self.usb_aggregate.hide()
             self.completed_package = result
+            if result.generated is not None:
+                self.generated_outputs[result.generated.path] = result.generated
             message = (f'Instance files validated at {result.path}. File-only import; launchability is unverified.' if result.kind == 'instance-import' else
                        (f'Validated package created at {result.path}.' if self.operation == 'build' else f'Package file validation passed at {result.path}.') +
                        ' Console/mod compatibility still requires testing.')
+            if result.preparation is not None and result.kind == 'launch-package':
+                message += '\n' + result.preparation.message
             self.status.setText(message)
             label = 'Last file import (launch unverified)' if result.kind == 'instance-import' else 'Last validated package'
             self.completed_label.setText(queue_summary(self.build_records) if self.operation == 'build' and self.batch else
                                          f'{label}: {result.name} — {result.path}')
             self.log.appendPlainText(message + ('\n' + INSTRUCTIONS if result.kind != 'instance-import' else ''))
             self.queue_status(f'Completed: {result.path}', result)
-            if self.operation == 'build' and not self.batch:
+            if (self.operation == 'build' and not self.batch) or self.operation == 'prepare':
                 self.pending_dialog = (result.path, False)
         elif self.operation == 'transfer':
             self.transfer_retry_available = False
@@ -781,7 +1059,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def task_error(self, message: str) -> None:
-        self.outcome = 'failed'
+        self.outcome = 'uncertain' if self.operation == 'network' and 'Publication receipt was lost' in message else 'failed'
         self.reset_progress()
         if self.operation == 'transfer':
             self.transfer_retry_available = True
@@ -795,9 +1073,12 @@ class MainWindow(QMainWindow):
                 usb_record.cleanup = 'Cleanup failed; inspect local output. Verified USB copy retained: ' + message
             self.refresh_usb_results()
         self.pending_dialog = None
-        self.status.setText({'scan': 'Scan failed.', 'validate': 'Package validation failed.',
+        self.status.setText({'scan': 'Scan failed.', 'prepare': 'Fabric preparation failed; no new package was published. Select a host JDK if Java is unavailable.', 'validate': 'Package validation failed.',
+                             'network': 'PS5 LAN transfer failed. Local outputs retained; see the log for completed packages and errors.',
                              'transfer': 'USB transfer failed. Retry is available; no success was reported.',
                              'cleanup': 'Local cleanup failed; the verified USB copy was not deleted.'}.get(self.operation, 'Build failed. No completed output was published.'))
+        if self.operation == 'network':
+            self.status.setText(('PS5 publication uncertain. Check the import path before retrying. ' if self.outcome == 'uncertain' else 'PS5 LAN transfer failed. ') + message)
         self.log.appendPlainText(message)
         if self.operation in ('transfer', 'cleanup'):
             self.record_copy_problem(('USB copy failed: ' if self.operation == 'transfer' else 'Cleanup incomplete; inspect local output: ') + message)
@@ -810,6 +1091,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def task_finished(self) -> None:
+        if self.operation == 'network':
+            self.receiver_manager.set_transfer_active(False)
         self.worker_thread = None
         self.task = None
         if self.usb_batch_active and self.operation in ('transfer', 'cleanup'):
@@ -869,10 +1152,31 @@ class MainWindow(QMainWindow):
         if self.usb_summary_pending:
             self.usb_summary_pending = False
             self.show_usb_completion()
+        if self.operation == 'network' and self.outcome == 'succeeded':
+            self.show_network_completion()
         if self.pending_dialog is not None:
             path, transferred = self.pending_dialog
             self.pending_dialog = None
             self.show_completion(path, transferred)
+
+    def show_network_completion(self) -> None:
+        dialog = QMessageBox(QMessageBox.Icon.Information, 'Sent to PS5',
+                             'Transfer verified and published on PS5. Your local package has been kept.',
+                             QMessageBox.StandardButton.Ok, self)
+        self.network_confirmation = dialog
+        dialog.finished.connect(self.finish_network_completion)
+        dialog.open()
+
+    def finish_network_completion(self, _result: int) -> None:
+        self.network_confirmation = None
+        self.network_results = ()
+        self.operation = ''
+        self.outcome = ''
+        self.last_stage = ''
+        self.reset_progress()
+        self.status.setText('Ready. Select another instance to build, or transfer your saved package again.')
+        self.update_build_button()
+        self.table.setFocus()
 
     def show_queue_completion(self) -> None:
         parent = self.build_records[0].request.output.parent
@@ -881,6 +1185,8 @@ class MainWindow(QMainWindow):
                                                   has_packages=any(record.package for record in self.build_records),
                                                   copy_usb=self.copy_to_usb if any(not c.skip_reason for c in self.usb_candidates()) else None)
         self.queue_dialog.finished.connect(lambda: setattr(self, 'queue_dialog', None))
+        if any(not c.skip_reason for c in self.usb_candidates()):
+            self.queue_dialog.add_ps5_action(self.prepare_ps5_transfer)
         self.queue_dialog.open()
 
     def remember_sources(self, installation: Installation) -> None:
@@ -931,19 +1237,46 @@ class MainWindow(QMainWindow):
                                                   None if transferred or (self.completed_package and self.completed_package.kind == 'instance-import') else self.copy_to_usb,
                                                   transferred=transferred, file_only=bool(self.completed_package and self.completed_package.kind == 'instance-import'),
                                                   verified=self.transfer_verified)
+        if not transferred and self.completed_package and self.completed_package.kind != 'instance-import':
+            self.completion_dialog.add_ps5_action(self.prepare_ps5_transfer)
+        self.completion_dialog.finished.connect(lambda: setattr(self, "completion_dialog", None))
         self.completion_dialog.open()
 
+    def prepare_ps5_transfer(self) -> None:
+        """Reveal connection settings for the package just built; no folder repicking."""
+        for dialog in (self.completion_dialog, self.queue_dialog):
+            if dialog is not None:
+                dialog.accept()
+        self.details_scroll.ensureWidgetVisible(self.ps5_host)
+        self.ps5_host.setFocus()
+        self.status.setText('Select the PS5 IP, choose Start Receiver, or enter its six-digit code and Pair, then Send to PS5 (LAN). The PS5 ELF loader must already be running.')
+
     def open_directory(self, path: Path) -> None:
-        if not path.is_dir():
-            QMessageBox.warning(self, 'Folder unavailable', f'The folder no longer exists or the drive is unavailable: {path}')
-        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
-            QMessageBox.warning(self, 'Could not open folder', f'Your desktop could not open this folder: {path}')
+        def failed(detail: str) -> None:
+            message = (f'Could not open folder: {path}\n{detail}\n'
+                       'Open your file manager and paste this path into its location bar. '
+                       'On KDE, check that Dolphin and xdg-utils are installed and a default folder handler is configured.')
+            self.log.appendPlainText(message)
+            QMessageBox.warning(self, 'Could not open folder', message)
+        try:
+            if not path.is_dir():
+                failed('The folder no longer exists or the drive is unavailable.')
+            elif needs_system_opener():
+                opener = open_system_folder(path.resolve(), self, failed)
+                self.folder_openers.append(opener)
+                opener.destroyed.connect(lambda: self.folder_openers.remove(opener))
+            elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+                failed('Qt could not hand the folder to the desktop service.')
+        except (OSError, RuntimeError) as exc:
+            failed(str(exc))
 
     @Slot()
     def open_output_folder(self) -> None:
         path = self.output_view or (self.completed_package.path if self.completed_package else None)
         if path is not None:
             self.open_directory(path)
+        else:
+            QMessageBox.warning(self, 'No output selected', 'Build or validate a package, or select a successful output in the results table.')
 
     def usb_candidates(self) -> list[TransferCandidate]:
         return transfer_candidates(self.build_records, self.completed_package, self.use_build_queue)
@@ -979,6 +1312,44 @@ class MainWindow(QMainWindow):
         self.usb_aggregate.setText(prefix + '\n' + usb_summary(self.usb_records).split('\n', 1)[0])
 
     @Slot()
+    def copy_to_ps5(self) -> None:
+        if self.busy():
+            return
+        candidates = [candidate for candidate in self.usb_candidates() if not candidate.skip_reason]
+        if not candidates:
+            return
+        try:
+            host = lan_address(self.ps5_host.text().strip())
+            if not self.receiver_manager.ready:
+                raise ValueError('Receiver is busy; finish its active transfer first.' if self.receiver_manager.state == 'Running' else 'Start or pair with the receiver first.')
+            destination = self.ps5_destination.currentData()
+            if destination not in ROOTS:
+                raise ValueError('Choose internal or USB0 storage.')
+        except ValueError as exc:
+            QMessageBox.warning(self, 'PS5 connection settings', str(exc))
+            return
+        try:
+            for candidate in candidates:
+                safe_relative(candidate.source.name, package=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, 'Invalid package folder name', str(exc))
+            return
+        paired = self.receiver_manager.paired
+        if paired is None:
+            QMessageBox.warning(self, 'Receiver not paired', 'Start Receiver or enter the six-digit PS5 code and Pair first.')
+            return
+        requests = tuple(NetworkRequest(item.source, host, paired.key.hex(), destination, port=paired.info.port,
+                                        pipeline_files=self.ps5_pipeline.isChecked()) for item in candidates)
+        if not self.confirm_unprepared_transfer([request.source for request in requests]):
+            return
+        self.network_results = ()
+        self.cancellation = CancellationToken()
+        self.last_stage = ''
+        self.status.setText(f'Preparing {len(requests)} package(s) for PS5 LAN transfer…')
+        self.receiver_manager.set_transfer_active(True)
+        self.start_task('network', lambda progress: run_network_queue(requests, progress, self.cancellation))
+
+    @Slot()
     def copy_to_usb(self) -> None:
         if self.busy():
             return
@@ -986,6 +1357,8 @@ class MainWindow(QMainWindow):
         available = [candidate for candidate in candidates if not candidate.skip_reason]
         if not available:
             self.update_build_button()
+            return
+        if not self.confirm_unprepared_transfer([candidate.source for candidate in available]):
             return
         names = [candidate.source.name for candidate in available]
         dialog = (DriveDialog(names[0], self, package_names=names) if len(names) > 1 else DriveDialog(names[0], self))
@@ -1165,7 +1538,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def cancel_operation(self) -> None:
-        if self.busy() and self.operation in ('build', 'transfer', 'validate', 'cleanup'):
+        if self.busy() and self.operation in ('build', 'prepare', 'transfer', 'network', 'validate', 'cleanup'):
             self.cancellation.cancel()
             self.cancel_button.setEnabled(False)
             self.status.setText('Cancellation requested. Waiting for current I/O to stop safely…')
@@ -1193,15 +1566,17 @@ class MainWindow(QMainWindow):
         if self.operation == 'transfer':
             self.transfer_retry_available = True
         self.pending_dialog = None
-        self.status.setText({'transfer': 'USB transfer cancelled.', 'validate': 'Package validation cancelled.',
+        self.status.setText({'transfer': 'USB transfer cancelled.', 'prepare': 'Fabric preparation cancelled; no new package was published.', 'validate': 'Package validation cancelled.',
+                             'network': 'PS5 LAN transfer cancelled. Earlier confirmed packages remain on PS5; local outputs retained.',
                              'cleanup': 'Local cleanup cancelled; verified USB copy retained.'}.get(self.operation, 'Build cancelled. No completed output was published.'))
         self.log.appendPlainText(message)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.busy():
+        if self.busy() or self.receiver_manager.busy():
             QMessageBox.information(self, 'Operation in progress', 'Please wait for the operation to finish, or request cancellation, before closing the packager.')
             event.ignore()
         else:
+            self.receiver_manager.shutdown_local()
             self.settings.setValue('layout/instanceSplitter', self.splitter.saveState())
             event.accept()
 

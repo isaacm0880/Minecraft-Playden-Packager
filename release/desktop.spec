@@ -2,6 +2,8 @@
 import os
 import sys
 from pathlib import Path
+from minecraft_playden import __version__
+from release.macos_bundle import bundle_version
 
 root = Path(SPECPATH).parent
 stage = Path(os.environ['PLAYDEN_RELEASE_STAGE'])
@@ -12,7 +14,16 @@ a = Analysis(
     [str(root / 'release/desktop_entry.py')],
     pathex=[str(root)],
     datas=[(str(stage / 'build-metadata.json'), '.'),
+           (str(stage / 'receiver/minecraft_playden_receiver.elf'), 'receiver'),
+           (str(stage / 'receiver/receiver-manifest.json'), 'receiver'),
            *[(str(icon_root / name), 'resources/icons') for name in icon_names],
+           (str(root / 'minecraft_playden/resources/java8/Java8Launch.class'), 'minecraft_playden/resources/java8'),
+           (str(root / 'minecraft_playden/resources/remap/FabricRemap.java'), 'minecraft_playden/resources/remap'),
+           *[(str(root / 'minecraft_playden/resources/artwork' / name), 'minecraft_playden/resources/artwork')
+             for name in ('icon.png', 'background.png')],
+           *[(str(root / 'minecraft_playden/resources/artwork/modloaders' / (loader + '.png')),
+              'minecraft_playden/resources/artwork/modloaders')
+             for loader in ('fabric', 'forge', 'neoforge', 'quilt')],
            (str(root / 'LICENSE'), 'licenses'),
            (str(stage / 'licenses'), 'licenses/third-party')],
     hiddenimports=['PySide6.QtSvg', 'certifi'],
@@ -38,8 +49,9 @@ if sys.platform == 'darwin':
     app = BUNDLE(coll, name='Minecraft Playden Packager.app',
                  icon=str(icon_root / 'playdencreeper.icns'),
                  bundle_identifier='io.github.isaacm0880.minecraft-playden-packager',
-                 version='0.1.0',
-                 info_plist={'CFBundleName': 'Minecraft Playden Packager',
+                 version=bundle_version(__version__),
+                 info_plist={'CFBundleVersion': bundle_version(__version__),
+                             'CFBundleName': 'Minecraft Playden Packager',
                              'CFBundleDisplayName': 'Minecraft Playden Packager',
                              'NSHighResolutionCapable': True,
                              'NSRemovableVolumesUsageDescription': 'Copy and verify Playden packages on your selected external drive.',

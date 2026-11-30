@@ -16,6 +16,7 @@ import zipfile
 from .audit import audit_tree
 from .public_audit import audit_source
 from .provenance import check_source, write_json
+from .receiver import ELF as RECEIVER_ELF, MANIFEST as RECEIVER_MANIFEST, verify as verify_receiver
 from .generate_icons import verify as verify_icons
 from minecraft_playden.branding import ICON_SIZES
 from minecraft_playden import __version__
@@ -54,7 +55,7 @@ def licenses(root: Path, stage: Path) -> None:
             if copyright_file.is_file():
                 shutil.copyfile(copyright_file, native / (copyright_file.parent.name + '.txt'))
     notices = []
-    for name in ('PySide6', 'PySide6_Essentials', 'PySide6_Addons', 'shiboken6', 'certifi', 'PyInstaller'):
+    for name in ('PySide6', 'PySide6_Essentials', 'PySide6_Addons', 'shiboken6', 'certifi', 'PyInstaller', 'cryptography', 'cffi', 'pycparser', 'Pillow'):
         distribution = packages.distribution(name)
         headers = distribution.metadata.json
         notices.append(f'{name} {distribution.version}\n{headers.get("license_expression") or headers.get("license", "See bundled license files")}')
@@ -79,11 +80,33 @@ def licenses(root: Path, stage: Path) -> None:
 
 def bundle_documentation(root: Path, destination: Path, macos: bool = False) -> None:
     """Retain the installation guide's local links and licence/credit notices."""
-    for name in ('INSTALLATION.md', 'USAGE.md', 'COMPATIBILITY.md', 'TROUBLESHOOTING.md'):
-        shutil.copyfile(root / 'docs' / name, destination / name)
+    for name in ('INSTALLATION.md', 'USAGE.md', 'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'PLAYDEN-RECIPES.md', 'JAVA8-LAUNCH.md', 'LEGACY-LAUNCH.md', 'ARTWORK-METADATA.md',
+                 'PS5_LAN_TRANSFER.md', 'PS5_LAN_PERFORMANCE.md', 'FTP_FEASIBILITY.md', 'PS5_RECEIVER_SHUTDOWN.md', 'PS5_RECEIVER_MANAGER.md'):
+        text = (root / 'docs' / name).read_text(encoding='utf-8')
+        text = text.replace('../ps5/receiver/PROTOCOL.md', 'receiver/PROTOCOL.md')
+        (destination / name).write_text(text, encoding='utf-8')
+    (destination / 'receiver').mkdir()
+    shutil.copyfile(root / 'ps5/receiver/PROTOCOL.md', destination / 'receiver/PROTOCOL.md')
+    notices = destination / 'receiver/notices'
+    notices.mkdir()
+    for source, name in (('ps5/receiver/vendor/LICENSE.md', 'sha-256-LICENSE.md'),
+                         ('ps5/receiver/vendor/bearssl/LICENSE.txt', 'BearSSL-LICENSE.txt'),
+                         ('ps5/receiver/vendor/README.md', 'VENDORED-SOURCES.md'),
+                         ('release/SDK-RECEIVER-NOTICE.md', 'SDK-RECEIVER-NOTICE.md'),
+                         ('release/licenses/GPL-3.txt', 'SDK-GPL-3.txt')):
+        shutil.copyfile(root / source, notices / name)
+    (destination / 'benchmarks').mkdir()
+    for name in ('lan-loopback-2026-11-16.jsonl', 'lan-profile-loopback-2026-11-16.jsonl'):
+        shutil.copyfile(root / 'docs/benchmarks' / name, destination / 'benchmarks' / name)
     shutil.copyfile(root / 'docs/INSTALLATION.md', destination / 'README.md')
     for name in ('CHANGELOG.md', 'THIRD_PARTY.md', 'LICENSE'):
-        shutil.copyfile(root / name, destination / name)
+        if name in ('CHANGELOG.md', 'THIRD_PARTY.md'):
+            text = (root / name).read_text(encoding='utf-8')
+            text = text.replace('docs/PLAYDEN-RECIPES.md', 'PLAYDEN-RECIPES.md')
+            text = text.replace('docs/ARTWORK-METADATA.md', 'ARTWORK-METADATA.md')
+            (destination / name).write_text(text, encoding='utf-8')
+        else:
+            shutil.copyfile(root / name, destination / name)
     if macos:
         shutil.copyfile(root / 'docs/INSTALLATION.md', destination / 'README-MACOS.md')
 
@@ -102,12 +125,18 @@ def main() -> int:
     if args.architecture and args.architecture != architecture:
         parser.error('Runner/Python architecture does not match the requested native target')
     source = check_source(root, args.source_sha, args.allow_dirty_preview)
+    receiver_bundle = Path(os.environ['PLAYDEN_RECEIVER_BUNDLE']).resolve()
+    receiver = verify_receiver(root, receiver_bundle, source['source_commit'])
+    if receiver['source_dirty']:
+        raise ValueError('Release receiver was built from dirty source')
     audit_source(root)
     toolchain = json.loads((root / 'release/toolchain.json').read_text())
     if platform.python_version() != toolchain['python'][sys.platform]:
         parser.error('Use the pinned Python version from release/toolchain.json')
     if sys.platform == 'linux' and platform.libc_ver() != ('glibc', '2.36'):
         parser.error('Use the pinned Debian 12 build container (glibc 2.36), not a newer host distribution')
+    if sys.platform == 'linux' and shutil.which('cc') is None:
+        parser.error('Install the native C compiler from release/linux-system-deps.sh so receiver integration tests cannot silently skip')
     env = os.environ.copy()
     env['QT_QPA_PLATFORM'] = 'offscreen'
     # Every artifact is gated on full tests, all platform type targets and whitespace.
@@ -130,8 +159,13 @@ def main() -> int:
                    'machine': platform.machine(), 'architecture': architecture, 'libc': platform.libc_ver(),
                    'python_distributions': subprocess.check_output([sys.executable, '-m', 'pip', 'freeze', '--all'], text=True).splitlines(),
                    'dependencies': {name: packages.version(name) for name in
-                                    ('PyInstaller', 'pyinstaller-hooks-contrib', 'PySide6', 'certifi')}})
+                                    ('PyInstaller', 'pyinstaller-hooks-contrib', 'PySide6', 'certifi', 'Pillow')}})
     source['branding'] = icons(root, stage)
+    source['receiver'] = {key: receiver[key] for key in ('source_commit', 'receiver_source_sha256',
+                          'sdk_archive_sha256', 'build_options', 'elf_sha256', 'elf_size')}
+    (stage / 'receiver').mkdir()
+    for name in (RECEIVER_ELF, RECEIVER_MANIFEST):
+        shutil.copyfile(receiver_bundle / name, stage / 'receiver' / name)
     write_json(stage / 'build-metadata.json', source)
     licenses(root, stage)
     env.update(PLAYDEN_RELEASE_STAGE=str(stage), PLAYDEN_TARGET_ARCH=architecture, SOURCE_DATE_EPOCH=str(source['source_commit_time']),

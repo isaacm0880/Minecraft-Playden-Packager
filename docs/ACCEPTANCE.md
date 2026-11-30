@@ -1,5 +1,28 @@
 # Release acceptance
 
+## v2.0.0 candidate checklist
+
+Build Windows x64 ZIP and Linux x86_64 AppImage from the same approved, clean
+commit using the manual desktop workflow and its exact `source_sha`. Require
+passing source, receiver, Windows, Linux and verify-pair jobs. Inspect the
+Receiver, Windows-x64, Linux-x86_64 and Verified-source-pair artifacts:
+`build-metadata.json`, `receiver-manifest.json`, `artifact.json`,
+`content-audit.json`, `release-pair.json` and `SHA256SUMS` must identify the same
+source revision and match the actual binaries. Check extracted files for private
+data, caches, development files and complete third-party notices.
+
+The maintainer has already confirmed receiver deployment, authentication,
+internal transfer/publication, temporary cleanup and authenticated shutdown on
+a physical PS5 with receiver source `b05c77d`; previously confirmed Minecraft
+gameplay configurations do not need an automatic repeat. Physical USB0 and
+transfer cancellation remain untested. On clean native Windows and Linux hosts,
+check visible GUI startup, source discovery, package build, a real USB copy and
+its safe retry/cancellation behavior. Record exact artifact hashes and host
+details. Confirm artwork redistribution rights and the corresponding-source
+delivery plan for GPL-linked receiver code before public distribution.
+
+The historical v0.1.0 record follows and does not describe v2.0.0 validation.
+
 The preparation branch preserves the reviewed GUI features, with a correction for
 Windows filesystem aliases in USB result/cleanup bookkeeping and updated frozen
 smoke assertions for the current progress scale. The source policy records these

@@ -1,4 +1,5 @@
 """Qt-to-engine release regressions using deterministic local instances and HTTP payloads."""
+from runtime_fixtures import install_runtime
 import copy
 import faulthandler
 import contextlib
@@ -113,9 +114,7 @@ class ReleaseGuiTests(unittest.TestCase):
         return patch('urllib.request.urlopen', side_effect=request)
 
     def runtime(self, metadata, downloader, java):
-        for path in ['bin/java.exe', 'bin/server/jvm.dll', 'release']:
-            save(java, path, b'Windows-x64-fixture')
-        return {'fixture': 'windows x64'}
+        return install_runtime(metadata, downloader, java)
 
     def test_gui_cli_byte_parity_for_vanilla_fabric_layouts_and_privacy_policies(self):
         for loader, layout in [('Vanilla', 'prism'), ('Vanilla', 'multimc'), ('Vanilla', 'official'),
@@ -124,6 +123,10 @@ class ReleaseGuiTests(unittest.TestCase):
                 with self.subTest(loader=loader, layout=layout, privacy=privacy):
                     root = self.root / f'{loader}-{layout}-{privacy}'
                     instance, metadata, _ = installed(root / 'source', '26.3', '0.20.1', layout)
+                    official = json.loads((Path(__file__).parent / 'fixtures/26.3.json').read_text())
+                    metadata['arguments']['default-user-jvm'] = official['arguments']['default-user-jvm']
+                    if layout == 'official':
+                        (root / 'source/versions/26.3/26.3.json').write_text(json.dumps(metadata))
                     if loader == 'Vanilla' and layout != 'official':
                         (instance / 'mmc-pack.json').write_text(json.dumps({'components': [{'uid': 'net.minecraft', 'version': '26.3'}]}))
                     elif loader == 'Vanilla':
@@ -155,6 +158,13 @@ class ReleaseGuiTests(unittest.TestCase):
                     left = {p.relative_to(output): p.read_bytes() for p in output.rglob('*') if p.is_file()}
                     right = {p.relative_to(cli_output): p.read_bytes() for p in cli_output.rglob('*') if p.is_file()}
                     self.assertEqual(left, right)
+                    from minecraft_playden import arguments, recipe
+                    words = arguments.parse_argfile((output / 'playden.args').read_text())
+                    self.assertNotIn('-XX:+UseZGC', words)
+                    for option in ['-Xms2G', '-Xmx4G', '-XX:+AlwaysPreTouch',
+                                   '-XX:+UseCompactObjectHeaders', '-XX:+UseStringDeduplication']:
+                        self.assertIn(option, words)
+                    self.assertEqual(json.loads((output / 'playden/recipe.json').read_text()), recipe.generate('Minecraft 26.3'))
                     self.assertEqual(validate(output), [])
                     self.assertEqual(check_package(output).kind, 'launch-package')
                     self.assertEqual((output / 'instances/default/minecraft/saves/World/level.dat').exists(), True)
@@ -164,7 +174,7 @@ class ReleaseGuiTests(unittest.TestCase):
                         self.assertIn('loader', events)
                     self.assertEqual(source_before, {p.relative_to(root / 'source'): p.read_bytes() for p in (root / 'source').rglob('*') if p.is_file()})
                     if checker := os.environ.get('PLAYDEN_RECIPE_CHECK'):
-                        result = subprocess.run([checker, str(output / 'recipe.json')], capture_output=True, text=True)
+                        result = subprocess.run([checker, str(output / 'playden/recipe.json')], capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_privacy_cleanup_in_real_fabric_build_precedes_hashing_and_validation(self):
@@ -752,7 +762,7 @@ class ReleaseGuiTests(unittest.TestCase):
                              {p.relative_to(other):p.read_bytes() for p in other.rglob('*') if p.is_file()})
             self.assertFalse((output/'instances/test/minecraft/saves').exists())
             if checker:=os.environ.get('PLAYDEN_RECIPE_CHECK'):
-                self.assertEqual(subprocess.run([checker,str(output/'recipe.json')],capture_output=True).returncode,0)
+                self.assertEqual(subprocess.run([checker,str(output/'playden/recipe.json')],capture_output=True).returncode,0)
 
     def test_reference_profile_blocks_fabric_and_copyable_error_log(self):
         instance,_,_=installed(self.root/'source','26.3','0.20.1');self.select(instance)
@@ -786,14 +796,14 @@ class ReleaseGuiTests(unittest.TestCase):
                     self.assertIn(name, self.window.loader.text())
                     expected_status = 'Broken' if name == 'Forge' else 'Cannot package'
                     self.assertEqual(self.window.selected_installation().compatibility.status.value, expected_status)
-                    self.assertTrue(self.window.table.item(0, 6).text().startswith(expected_status))
+                    self.assertTrue(self.window.table.item(0, 6).text() == ('Broken' if name == 'Forge' else 'Untested'))
                     self.assertFalse(self.window.build_button.isEnabled())
                     self.assertFalse(hasattr(self.window, 'file_only'))
                     output = root / 'imported'
                     request = LocalBuildRequest(self.window.selected_installation(), output, self.root / 'cache',
                                                 exclude_saves=exclude, file_only=True)
                     self.assertEqual(request.run().kind, 'instance-import')
-                    self.assertFalse((output / 'recipe.json').exists())
+                    self.assertFalse((output / 'playden/recipe.json').exists())
                     self.assertFalse((output / 'playden.args').exists())
                     other = root / 'cli import'
                     argv = ['packager', 'import-instance', '--instance', str(instance), '--output', str(other)]
