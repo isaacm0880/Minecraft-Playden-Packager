@@ -95,7 +95,12 @@ The packager's own code is MIT licensed; bundled components keep their own
 licences. The PS5 receiver may link GPLv3-or-later PS5 Payload SDK startup code.
 The binary bundle includes the SDK GPL text and receiver notice, but the exact
 corresponding-source delivery must be confirmed before public distribution.
-Qt/PySide, other frozen dependencies and the AppImage runtime require review of
-their actual bundled notices. The origins and redistribution permissions for
-maintainer-supplied artwork also require final confirmation. See
+Qt/PySide and other frozen dependency notices were inventoried; the AppImage
+runtime's notice texts are included in the next candidate, while exact-build
+LGPL relinking obligations still require final confirmation. The maintainer
+confirmed the Playden developer's permission to
+modify the separate Packager logo. The Minecraft identifier comes from
+SteamGridDB icon 102923 and is not the application logo; its redistribution
+permission, the Minecraft background's origin, and the loader identifiers'
+rights still require confirmation. See
 [third-party notices](THIRD_PARTY.md) and [release provenance](docs/RELEASE.md).

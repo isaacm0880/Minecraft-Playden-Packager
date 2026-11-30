@@ -5,6 +5,35 @@ refer to earlier `0.4.0b2` source and artifacts; their hashes and test results
 must not be relabelled as v2.0.0. The final exact-source Windows/Linux workflow
 pair, distribution notices and native acceptance remain separate gates.
 
+## v2.0.0 distribution follow-up, 2026-11-30
+
+The pushed `614aa23` candidate passed Windows and Linux native builds and
+verified-source-pair checks in
+[workflow run 46485968239](https://github.com/isaacm0880/Minecraft-Playden-Packager/actions/runs/46485968239).
+The receiver ELF and both desktop archives were built from the same source
+revision. These checks do not establish visible GUI/USB behavior on a separate
+host or PS5 physical transfer behavior.
+
+The maintainer confirmed that the Playden developer made the underlying
+Packager logo artwork and permitted the maintainer's modification. The separate
+Minecraft identifier comes from SteamGridDB icon 102923, not from the logo.
+The code also copies it into generated Vanilla `playden/icon.png`; see
+[artwork provenance](ARTWORK-METADATA.md). No redistributable licence was found
+on that upload page. The Minecraft background and loader identifier origins and
+redistribution grants remain unrecorded. Preserve the existing files pending
+specific contrary terms or maintainer direction; confirm their rights before
+public binary distribution.
+
+The Linux AppImage's pinned runtime hash maps to upstream source commit
+`fedfad51acc2860b2916a1eef32ba4a500ff31ef` and its successful build run.
+Its embedded text names musl, libfuse, squashfuse, zstd and zlib. Confirm full
+notices are now staged in `release/licenses/` for the next binary pair. Confirm
+the exact runtime's LGPL source/relink path before publication.
+The bundled PS5 receiver's GPL-linked SDK corresponding-source delivery also
+remains a publication gate. The desktop dependency, receiver and source hashes
+remain covered by the candidate audits. Any subsequent documentation commit
+needs a new exact-source pair to keep bundled notices and source SHA aligned.
+
 This is preparation for a new candidate from `feat/ps5-network-transfer`, not
 approval to publish. The historical v0.1.0 artifacts are unchanged. No working
 Minecraft version needs another gameplay test.

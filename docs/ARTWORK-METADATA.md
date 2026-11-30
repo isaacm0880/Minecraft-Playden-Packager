@@ -47,6 +47,34 @@ The maintainer-supplied Minecraft artwork is stored unchanged in
 `minecraft_playden/resources/artwork/`, included in wheel and frozen builds.
 The original external artwork folder is not accessed by package generation.
 
+### Provenance and use
+
+The Packager's **application logo** is `resources/icons/playdencreeper.png`,
+with generated sizes and provenance recorded in [the icon readme](../minecraft_playden/resources/README.md).
+The maintainer confirmed permission from the Playden developer, who made the
+underlying artwork, to modify it for this application. The Minecraft and loader
+images below are separate game/loader identifiers, not Packager branding.
+
+| Asset | Recorded source | Actual bundled use | Rights evidence still needed |
+| --- | --- | --- | --- |
+| `icon.png` | [SteamGridDB icon 102923](https://www.steamgriddb.com/icon/102923), uploaded as “Minecraft” by `r_dsgnd` | Default `playden/icon.png` title art for generated Vanilla or unknown-loader packages; bundled with the GUI but not displayed there as a version icon | Upload page does not establish a redistribution licence or permission from the artist/Mojang/Microsoft |
+| `background.png` | Supplied by maintainer; original source not yet recorded | Default `playden/background.png` in generated packages | Origin and redistribution permission |
+| `modloaders/fabric.png` | Supplied by maintainer | Fabric identifier; automatically selected for generated Fabric package icon | Origin and redistribution/brand permission |
+| `modloaders/forge.png`, `modloaders/neoforge.png`, `modloaders/quilt.png` | Supplied by maintainer | Loader identifiers available in artwork selection; do not enable packaging these loaders | Origins and redistribution/brand permissions |
+
+These images are bundled in the desktop downloads and can be copied into output
+packages. The Minecraft icon is game title art, not the Packager's application
+icon. The GUI currently offers artwork paths and defaults as text; it does not
+render these bundled images as version icons. An identification purpose alone
+does not establish a licence to redistribute the image bytes. The
+[Minecraft usage guidelines](https://www.minecraft.net/en-us/usage-guidelines)
+and [Minecraft EULA](https://www.minecraft.net/en-us/eula) discourage using game
+assets as unrelated tool branding and require an unofficial presentation. The
+Packager uses its separate Playden-derived logo and states that it is not
+affiliated with Mojang or Microsoft. The applicability of those terms to the
+bundled game icon, background and any Minecraft-derived logo elements remains
+unconfirmed. No artwork bytes were changed for this review.
+
 Loader icons supplied for Fabric (fabric tag), Forge (anvil), NeoForge (fox) and
 Quilt (four-color quilt) are bundled unchanged under `resources/artwork/modloaders/`.
 Each is a 512×512 RGBA PNG. Fabric launch packages automatically use `fabric.png`

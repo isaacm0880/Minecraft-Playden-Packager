@@ -1,12 +1,20 @@
 # Credits and third-party notices
 
 Minecraft Playden Packager code is MIT licensed; see [LICENSE](LICENSE).
-Application artwork was supplied for this project. Original/derived icon hashes
-and generation details are retained in `minecraft_playden/resources/`. The separate
-default Minecraft package icon/background and Fabric, Forge, NeoForge and Quilt
-icon variants were supplied by the maintainer and
-are retained unchanged in `minecraft_playden/resources/artwork/`; their sizes and
-hashes are documented in [artwork metadata](docs/ARTWORK-METADATA.md).
+The Packager application logo is based on artwork created by the Playden
+developer. The maintainer confirmed on 2026-11-30 that the developer gave
+permission to modify it for the Packager; the maintainer modified and supplied
+the logo. Original/derived hashes are in `minecraft_playden/resources/`. The
+separate Minecraft identifier was obtained from
+[SteamGridDB icon 102923](https://www.steamgriddb.com/icon/102923) (uploaded by
+`r_dsgnd`); it is not the application logo. The default Minecraft background
+and Fabric, Forge, NeoForge and Quilt identifiers were supplied by the maintainer.
+All remain unchanged in `minecraft_playden/resources/artwork/`. Their actual
+package-art uses, sizes, hashes and unresolved rights evidence are recorded in
+[artwork metadata](docs/ARTWORK-METADATA.md). SteamGridDB hosting and the
+maintainer's possession of an image do not by themselves establish permission
+to redistribute it. No affiliation with Mojang/Microsoft or the loader projects
+is claimed.
 
 | Component/project | Role and notices |
 | --- | --- |
@@ -57,6 +65,15 @@ those of its bundled crypto backend. The PS5 Payload SDK is used only by the
 receiver build, not installed on the user's desktop. Synthetic SRP vector
 provenance is in `tests/fixtures/pairing/README.md`.
 
-The Linux AppImage also embeds the type-2 runtime, which contains code from
-musl, libfuse, squashfuse, zstd and zlib. Review its embedded runtime licence
-and source notices in the final artifact before release.
+The Linux AppImage embeds the pinned
+[type-2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef),
+built by [upstream run 39320578745](https://github.com/AppImage/type2-runtime/actions/runs/39320578745)
+from commit `fedfad51acc2860b2916a1eef32ba4a500ff31ef`, which identifies
+code from musl, libfuse, squashfuse, zstd and zlib in its embedded licence text.
+The candidate runtime contains links to upstream licences and source; its exact
+byte hash `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`
+is pinned in `release/toolchain.json`. Full upstream runtime, musl, libfuse,
+squashfuse, zstd and zlib licence/notice texts are in `release/licenses/` and
+are copied into frozen distributions. Before publication, confirm the exact
+runtime build's corresponding/relinkable source, especially for its statically
+linked LGPL libfuse component.
