@@ -48,7 +48,17 @@ def safe_path(root: Path, relative: str) -> Path:
             info = path.lstat()
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if stat.S_ISLNK(info.st_mode):
+            # Launcher imports support contained aliases. Resolve only existing
+            # links strictly, never the missing suffix of a new asset path.
+            try:
+                target = path.resolve(strict=True)
+                if target.is_relative_to(root.resolve(strict=True)):
+                    continue
+            except (OSError, RuntimeError):
+                pass
+            raise ValueError(f"Unsafe path: {relative}")
+        if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(f"Unsafe path: {relative}")
     return path
 

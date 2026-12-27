@@ -35,13 +35,15 @@ def test_escape_rejected(tmp_path, name):
 def test_linked_shard_rejected(tmp_path):
     target = tmp_path / 'target'
     target.mkdir()
-    link = tmp_path / 'shard'
+    root = tmp_path / 'assets'
+    root.mkdir()
+    link = root / 'shard'
     if os.name == 'nt':
         subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], check=True)
     else:
         link.symlink_to(target, target_is_directory=True)
     with pytest.raises(ValueError, match='Unsafe path'):
-        safe_path(tmp_path, 'shard/asset')
+        safe_path(root, 'shard/asset')
 
 
 @pytest.mark.skipif(not shutil.which('javac'), reason='Requires a JDK')
