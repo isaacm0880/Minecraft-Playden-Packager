@@ -59,6 +59,26 @@ class TransferTests(unittest.TestCase):
     def assert_source_untouched(self):
         self.assertEqual(self.snapshot(self.source), self.original)
 
+    def test_cancel_after_hashing_then_retry(self):
+        for stage in ('transfer-storage', 'transfer-directories', 'transfer-resume'):
+            token = CancellationToken()
+            def cancel(event):
+                if event.stage == stage:
+                    token.cancel()
+            with self.assertRaises(OperationCancelled):
+                self.request.run(cancel, token)
+            self.assertFalse(self.request.destination.exists())
+            self.assert_source_untouched()
+        result = self.request.run()
+        self.assertEqual(self.snapshot(result.destination), self.original)
+
+    def test_drive_error_after_hashing_can_retry(self):
+        with patch('minecraft_playden.transfer.allocation_unit', side_effect=OSError('drive offline')):
+            with self.assertRaisesRegex(TransferError, 'drive offline'):
+                self.request.run()
+        self.assertFalse(self.request.destination.exists())
+        self.assertEqual(self.snapshot(self.request.run().destination), self.original)
+
     def test_success_copies_complete_tree_checks_all_files_and_flushes_before_completion(self):
         events = []
         result = self.request.run(events.append)
@@ -525,3 +545,38 @@ lease.close()
                 _directory(self.usb, 'playden/import', self.drive)
         self.assertEqual((self.usb / 'playden').read_text(), 'unrelated file')
         self.assert_source_untouched()
+
+
+@unittest.skipUnless(os.name == 'nt', 'Windows synchronous I/O')
+class WindowsCancellationTests(unittest.TestCase):
+    def test_cancel_pending_worker_read_without_terminating_thread(self):
+        from threading import Event, Thread
+        token = CancellationToken()
+        reader, writer = os.pipe()
+        ready = Event()
+        done = Event()
+
+        def run():
+            token.begin_usb_io()
+            try:
+                ready.set()
+                os.read(reader, 1)
+            except OSError:
+                pass
+            finally:
+                token.end_usb_io()
+                done.set()
+
+        thread = Thread(target=run)
+        thread.start()
+        try:
+            self.assertTrue(ready.wait(5))
+            for _ in range(50):
+                token.cancel()
+                if done.wait(0.05):
+                    break
+            self.assertTrue(done.is_set())
+        finally:
+            os.close(writer)
+            thread.join(5)
+            os.close(reader)

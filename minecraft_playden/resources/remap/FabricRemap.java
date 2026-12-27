@@ -19,18 +19,30 @@ class FabricRemap {
                 .replace("\r", "\\r").replace("\n", "\\n") + "\"";
     }
 
+    static URL mappingResource(Path archive) throws Exception {
+        // Loader 0.20.1 quotes the already escaped file URI again when
+        // fabric.mappingPath names a ZIP. Supply the selected resource directly.
+        return new URL("jar:" + archive.toUri().toASCIIString().replace("!", "%21")
+                + "!/mappings/mappings.tiny");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 7) throw new IllegalArgumentException("Expected classpath, client, game directory, receipt, mappings, source namespace, Minecraft version");
         System.setProperty("java.awt.headless", "true");
         System.setProperty("fabric.runtimeMappingNamespace", "intermediary");
-        System.setProperty("fabric.mappingPath", args[4]);
+        System.clearProperty("fabric.mappingPath");
+        URL mapping = mappingResource(Paths.get(args[4]));
         List<URL> urls = new ArrayList<>();
         for (String line : Files.readAllLines(Paths.get(args[0]), StandardCharsets.UTF_8)) {
             urls.add(Paths.get(line).toUri().toURL());
         }
         // Keep this loader alive through Fabric's log shutdown hook. The isolated
         // worker process owns its lifetime; no game/mod entry point is invoked.
-        URLClassLoader cl = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
+        URLClassLoader cl = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader()) {
+            @Override public URL getResource(String name) {
+                return "mappings/mappings.tiny".equals(name) ? mapping : super.getResource(name);
+            }
+        };
         Class<?> launcherType = cl.loadClass("net.fabricmc.loader.impl.launch.FabricLauncher");
         Object mappings = cl.loadClass("net.fabricmc.loader.impl.launch.MappingConfiguration").getConstructor().newInstance();
         Object launcher = Proxy.newProxyInstance(cl, new Class<?>[]{launcherType}, (proxy, method, values) -> {

@@ -25,7 +25,7 @@ from .transfer_timing import ThroughputEstimator, eta_text
 from .branding import application_icon, configure_desktop_identity, DESKTOP_ID
 
 from .gui_receiver import ReceiverManager
-from .gui_components import AdvancedSection, Task, CompletionDialog, DriveDialog, SpaceDialog, QueueCompletionDialog
+from .gui_components import choose_directory, AdvancedSection, Task, CompletionDialog, DriveDialog, SpaceDialog, QueueCompletionDialog
 from .operations import CancellationToken
 from .cleanup import GeneratedOutput
 from .desktop_integration import open_system_folder, needs_system_opener
@@ -465,6 +465,7 @@ class MainWindow(QMainWindow):
         self.username.setText(offline_player_name(self.username.text()))
 
     def reset_progress(self) -> None:
+        self.status.setToolTip('')
         self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
 
@@ -683,7 +684,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def add_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, 'Choose a launcher data folder, instance or version folder')
+        folder = choose_directory(self, 'Choose a launcher data folder, instance or version folder')
         if folder:
             path = Path(folder)
             self._preferred_path = path
@@ -699,14 +700,14 @@ class MainWindow(QMainWindow):
     @Slot()
     def choose_output(self) -> None:
         # A save dialog permits a NEW path; the exporter creates a directory there.
-        path, _ = QFileDialog.getSaveFileName(self, 'Choose a new package folder', self.output.text() or str(Path.home() / 'Minecraft-Playden-Package'))
+        path = choose_directory(self, 'Choose a new package folder', self.output.text() or str(Path.home() / 'Minecraft-Playden-Package'), new=True)
         if path:
             self._output_is_manual = True
             self.output.setText(path)
 
     @Slot()
     def choose_cache(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, 'Choose a download cache folder', self.cache.text())
+        folder = choose_directory(self, 'Choose a download cache folder', self.cache.text())
         if folder:
             self.cache.setText(folder)
 
@@ -765,7 +766,7 @@ class MainWindow(QMainWindow):
     def validate_existing(self) -> None:
         if self.busy():
             return
-        folder = QFileDialog.getExistingDirectory(self, 'Select a package folder containing package.json')
+        folder = choose_directory(self, 'Select a package folder containing package.json')
         if folder:
             self.cancellation = CancellationToken()
             self.last_stage = ''
@@ -803,7 +804,7 @@ class MainWindow(QMainWindow):
         package = self.completed_package
         if package.preparation is None or not package.preparation.required or package.preparation.prepared:
             return
-        folder = QFileDialog.getExistingDirectory(self, 'Choose parent folder for a separate prepared package', str(package.path.parent))
+        folder = choose_directory(self, 'Choose parent folder for a separate prepared package', str(package.path.parent))
         if not folder:
             return
         output = unique_output(Path(folder) / (package.name + ' Prepared'))
@@ -833,6 +834,8 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def task_progress(self, event: Progress) -> None:
+        if self.operation == 'transfer' and self.cancellation.cancelled:
+            return
         self._last_transfer_event = event
         usb_record = self.current_usb_record()
         if self.usb_batch_active and usb_record is not None:
@@ -1073,7 +1076,7 @@ class MainWindow(QMainWindow):
                 usb_record.cleanup = 'Cleanup failed; inspect local output. Verified USB copy retained: ' + message
             self.refresh_usb_results()
         self.pending_dialog = None
-        self.status.setText({'scan': 'Scan failed.', 'prepare': 'Fabric preparation failed; no new package was published. Select a host JDK if Java is unavailable.', 'validate': 'Package validation failed.',
+        self.status.setText({'scan': 'Scan failed.', 'prepare': 'Fabric preparation failed; no new package was published.', 'validate': 'Package validation failed.',
                              'network': 'PS5 LAN transfer failed. Local outputs retained; see the log for completed packages and errors.',
                              'transfer': 'USB transfer failed. Retry is available; no success was reported.',
                              'cleanup': 'Local cleanup failed; the verified USB copy was not deleted.'}.get(self.operation, 'Build failed. No completed output was published.'))
@@ -1092,6 +1095,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def task_finished(self) -> None:
         if self.operation == 'network':
+            if self.outcome != 'succeeded':
+                self.receiver_manager.lost_contact('Transfer interrupted. Refresh to confirm receiver status.')
             self.receiver_manager.set_transfer_active(False)
         self.worker_thread = None
         self.task = None

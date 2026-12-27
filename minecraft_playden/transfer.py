@@ -65,14 +65,18 @@ def _fingerprint(path: Path) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _tree(root: Path) -> tuple[list[str], list[str]]:
+def _tree(root: Path, token: CancellationToken | None = None) -> tuple[list[str], list[str]]:
     directories: list[str] = []
     files: list[str] = []
     folded: set[str] = set()
     def failure(error: OSError) -> None:
         raise error
     for directory, child_dirs, child_files in os.walk(root, followlinks=False, onerror=failure):
+        if token is not None:
+            token.check()
         for name in sorted(child_dirs + child_files):
+            if token is not None:
+                token.check()
             _portable_name(name)
             path = Path(directory) / name
             if _linked(path):
@@ -341,7 +345,15 @@ class TransferRequest:
         token = cancellation if cancellation is not None else CancellationToken()
         try:
             with ExitStack() as leases:
-                return self._run(progress, token, leases)
+                token.begin_usb_io()
+                try:
+                    return self._run(progress, token, leases)
+                except OSError as exc:
+                    if token.cancelled and getattr(exc, 'winerror', None) == 995:
+                        raise OperationCancelled() from exc
+                    raise
+                finally:
+                    token.end_usb_io()
         except InsufficientSpace:
             raise
         except OperationCancelled:
@@ -368,7 +380,7 @@ class TransferRequest:
         errors = validate(source, cancellation=token)
         if errors:
             raise TransferError('Source package validation failed: ' + '\n'.join(errors))
-        directories, files = _tree(source)
+        directories, files = _tree(source, token)
         records = []
         for relative in files:
             token.check()
@@ -378,11 +390,16 @@ class TransferRequest:
             if before != _fingerprint(path):
                 raise TransferError(f'Source changed while hashing: {relative}')
             records.append(FileRecord(relative, before[2], checksum, before))
+            if len(records) != len(files) and len(records) % 32:
+                continue
             report('transfer-prepare', 'Preparing SHA-256 checksums...', len(records), len(files), relative)
+        token.check()
         total = sum(record.size for record in records)
         content = {'name': self.package_name, 'directories': directories,
                    'files': [(r.relative, r.size, r.sha256) for r in records]}
         content_id = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+        report('transfer-storage', 'Checking USB drive and transfer sessions...')
+        token.check()
         # Never traverse drive-side symlinks, including an existing playden folder.
         import_root = _directory(self.drive.root, 'playden/import', self.drive)
         sessions = _session_parent(self.drive)
@@ -390,10 +407,13 @@ class TransferRequest:
         staging = None
         session_lease = None
         try:
+            report('transfer-storage', 'Reading saved USB sessions...')
+            token.check()
             candidates = sorted(sessions.glob(content_id[:24] + '-*'))
         except FileNotFoundError:
             candidates = []  # Only an empty parent could have been removed.
         for candidate in candidates:
+            token.check()
             try:
                 if _linked(candidate) or not candidate.is_dir():
                     continue
@@ -431,6 +451,8 @@ class TransferRequest:
         else:
             payload = staging / 'payload' if staging else Path()
         if staging is None:
+            report('transfer-storage', 'Checking USB free space...')
+            token.check()
             cluster = allocation_unit(self.drive.root)
             required = sum(((r.size + cluster - 1) // cluster) * cluster for r in records) + cluster * (len(directories) + 6) + 5 * 1024 * 1024
             if shutil.disk_usage(self.drive.root).free < required:
@@ -497,22 +519,30 @@ class TransferRequest:
         # Reject unplanned files before resuming; no cleanup ever walks arbitrary
         # directories or deletes unknown contents.
         if payload.exists():
-            actual_dirs, actual_files = _tree(payload)
+            report('transfer-storage', 'Inspecting existing USB files...')
+            token.check()
+            actual_dirs, actual_files = _tree(payload, token)
             if not set(actual_dirs).issubset(directories) or not set(actual_files).issubset(files):
                 raise TransferError(f'Transfer area contains unrelated files; it was left untouched: {payload}')
         if not published:
-            for relative in directories:
+            for index, relative in enumerate(directories):
+                if index % 16 == 0:
+                    report('transfer-directories', 'Preparing USB folders...', index, len(directories), relative)
                 token.check()
                 _directory(payload, relative, self.drive)
             remaining = 0
             reusable: set[str] = set()
-            for record in records:
+            for index, record in enumerate(records):
+                if index % 32 == 0:
+                    report('transfer-resume', 'Checking USB files for reuse...', index, len(records), record.relative)
                 token.check()
                 path = safe_path(payload, record.relative)
                 if path.is_file() and not _linked(path) and path.stat().st_size == record.size and _checksum(path, token, self.drive) == record.sha256:
                     reusable.add(record.relative)
                 else:
                     remaining += record.size
+            report('transfer-storage', 'Checking USB free space...')
+            token.check()
             cluster = allocation_unit(self.drive.root)
             needed = remaining + cluster * (len(records) - len(reusable) + 4) + 1024 * 1024
             if shutil.disk_usage(self.drive.root).free < needed:
@@ -581,22 +611,26 @@ class TransferRequest:
                 report('transfer-verify', 'Verifying every transferred file with SHA-256...', verified, total, record.relative, total, total)
                 if _checksum(target, token, self.drive, lambda n, rel=record.relative: advance(n, rel)) != record.sha256:
                     raise TransferError(f'SHA-256 verification failed: {record.relative}')
-        actual_dirs, actual_files = _tree(payload)
+        actual_dirs, actual_files = _tree(payload, token)
         if actual_dirs != directories or actual_files != files:
             raise TransferError('Transferred directory/file list differs from the source package.')
         errors = validate(payload, cancellation=token)
         if errors:
             raise TransferError('Transferred package validation failed: ' + '\n'.join(errors))
-        if _tree(source) != (directories, files) or any(_fingerprint(safe_path(source, r.relative)) != r.fingerprint for r in records):
+        if _tree(source, token) != (directories, files) or any(_fingerprint(safe_path(source, r.relative)) != r.fingerprint for r in records):
             raise TransferError('Source changed during the transfer. Retry with a stable source package.')
         token.check()
         report('transfer-flush', 'Finalizing USB transfer...', copied=total, size=total)
+        # Never interrupt the commit, final flush or lease cleanup.
+        token.end_usb_io()
+        token.check()
         if not published:
             state['status'] = 'verified' if self.verify_after_copy else 'copied'
             _state(staging / 'state.json', state, self.drive)
             flush_volume(self.drive)
             token.check()
             self.drive.check()
+            token.check()
             publish_without_replace(payload, destination)
             # Commit point: finish flushing even if cancellation arrives now.
             flush_directory(import_root)

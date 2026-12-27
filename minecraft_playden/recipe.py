@@ -116,7 +116,7 @@ def validate(root: Path, name: str | None = None, *, launch_arguments: str = ARG
             return errors
         # No working_directory: LaunchWorkingFolder uses the executable's parent.
         executable = safe_path(root, document['launch_entries'][0]['executable'])
-        argfile = safe_path(root, (executable.parent / ARGUMENTS[1:]).relative_to(root).as_posix())
+        argfile = safe_path(root, 'playden.args')  # @../../playden.args from java/bin
         if not executable.is_file():
             errors.append(f'Recipe executable is missing: {PROGRAM}')
         if not argfile.is_file():

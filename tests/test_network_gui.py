@@ -186,6 +186,13 @@ def test_publication_receipt_loss_is_uncertain_and_never_complete(ready):
     assert 'publication uncertain' in window.status.text()
     assert window.progress_bar.value() == 0
     assert not window.network_results
+    manager = window.receiver_manager
+    assert manager.state == 'Unknown' and manager.info is None
+    assert manager.paired is not None and not window.copy_ps5_button.isEnabled()
+    with patch('minecraft_playden.gui_receiver.receiver_status', return_value=manager.paired.info):
+        manager.refresh()
+        from test_gui_receiver import pump_until
+        pump_until(lambda: not manager.busy())
     assert window.copy_ps5_button.isEnabled()
 
 

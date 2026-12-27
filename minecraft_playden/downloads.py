@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -34,9 +35,21 @@ def digest(path: Path, algorithm: str = "sha1", cancellation: CancellationToken 
 def safe_path(root: Path, relative: str) -> Path:
     if '\\' in relative or ':' in relative:
         raise ValueError(f"Unsafe path: {relative}")
-    path = root / relative
-    if not path.resolve().is_relative_to(root.resolve()) or relative.startswith('/'):
+    # Do not compare two non-strict realpaths. Windows can retain the
+    # extended-length prefix on just one while another worker creates a shard.
+    if relative.startswith('/') or '..' in relative.split('/'):
         raise ValueError(f"Unsafe path: {relative}")
+    path = root
+    for part in Path(relative).parts:
+        if os.name == 'nt' and part.endswith((' ', '.')):
+            raise ValueError(f"Unsafe path: {relative}")
+        path /= part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"Unsafe path: {relative}")
     return path
 
 

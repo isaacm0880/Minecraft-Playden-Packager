@@ -6,7 +6,7 @@ from dataclasses import replace
 from PySide6.QtCore import QSettings, QThread, QTimer, Signal, Slot, Qt
 from PySide6.QtWidgets import QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QLayout, QVBoxLayout, QWidget
 
-from .gui_components import Task, AdvancedSection
+from .gui_components import choose_directory, Task, AdvancedSection
 from .network_protocol import lan_address, NetworkTransferError
 from .operations import CancellationToken
 from .progress import Progress
@@ -141,6 +141,11 @@ class ReceiverManager(QGroupBox):
         self.set_state('Unknown')
         self.version.setText('Version: unknown • Listening port: unknown')
         self.credentials_changed.emit()
+
+    def lost_contact(self, message: str) -> None:
+        self.info = None
+        self.version.setText('Version: unknown • Listening port: unknown')
+        self.set_state('Unknown', message)
 
     def set_state(self, state: str, message: str = '') -> None:
         self.state = state
@@ -347,7 +352,10 @@ class ReceiverManager(QGroupBox):
             return
         uncertain_start = self.operation == 'start' and self.deployment is not None and self.deployment.attempted
         state = 'Unknown' if self.operation in ('stop', 'status') or uncertain_start else 'Error'
-        self.set_state(state, message)
+        if state == 'Unknown':
+            self.lost_contact(message)
+        else:
+            self.set_state(state, message)
 
     @Slot(str)
     def _cancelled(self, message: str) -> None:
@@ -355,7 +363,7 @@ class ReceiverManager(QGroupBox):
             self.set_state(self.state, 'Receiver ELF export cancelled.')
             return
         self.monitor.stop()
-        self.set_state('Unknown', 'Local operation cancelled. The ELF may still be running. Refresh or pair before starting again.')
+        self.lost_contact('Local operation cancelled. The ELF may still be running. Refresh or pair before starting again.')
 
     @Slot()
     def _finished(self) -> None:
@@ -376,7 +384,7 @@ class ReceiverManager(QGroupBox):
 
     @Slot()
     def choose_sdk(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, 'Choose PS5 Payload SDK root', self.sdk.text())
+        path = choose_directory(self, 'Choose PS5 Payload SDK root', self.sdk.text())
         if path:
             self.sdk.setText(path)
 

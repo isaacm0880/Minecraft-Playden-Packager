@@ -8,13 +8,26 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxL
 
 from .operations import CancellationToken, OperationCancelled
 from .progress import ProgressCallback
-from .volumes import DriveTarget
+from .volumes import DriveTarget, DriveUnavailable
 from .drive_discovery import external_mounts
 from .formatting import format_drive_space, format_size
 from .exporter import INSTRUCTIONS
-from .transfer import InsufficientSpace
+from .transfer import InsufficientSpace, TransferError
 from .network_protocol import NetworkTransferError
 from .usb_queue import destination_paths
+
+
+def choose_directory(parent: QWidget, title: str, initial: str = '', *, new: bool = False) -> str:
+    window = parent.window()
+    state = window.windowState()
+    try:
+        if new:
+            return QFileDialog.getSaveFileName(parent, title, initial)[0]
+        return QFileDialog.getExistingDirectory(parent, title, initial)
+    finally:
+        if window.isMinimized() and not state & Qt.WindowState.WindowMinimized:
+            window.setWindowState(state)
+            window.activateWindow()
 
 
 class AdvancedSection(QWidget):
@@ -45,8 +58,8 @@ class AdvancedSection(QWidget):
 def error_message(exc: Exception) -> str:
     """Actionable desktop errors without Python tracebacks or exception prefixes."""
     detail = str(exc) or 'The operation could not finish.'
-    if isinstance(exc, NetworkTransferError):
-        return detail  # The sender includes receiver/recovery advice and publication certainty.
+    if isinstance(exc, (NetworkTransferError, TransferError, DriveUnavailable)):
+        return detail
     if isinstance(exc, PermissionError):
         return f'{detail}\nChoose a writable output/cache folder and check file permissions.'
     if isinstance(exc, FileNotFoundError):
@@ -270,7 +283,7 @@ class DriveDialog(QDialog):
 
     @Slot()
     def browse(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, 'Select a folder on the mounted USB/external drive')
+        folder = choose_directory(self, 'Select a folder on the mounted USB/external drive')
         if folder:
             storage = QStorageInfo(folder)
             root = Path(storage.rootPath())

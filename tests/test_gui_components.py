@@ -20,6 +20,21 @@ if HAS_QT:
 
 @unittest.skipUnless(HAS_QT, 'Install .[gui] to run Qt tests')
 class ComponentTests(unittest.TestCase):
+    def test_folder_dialog_restores_parent_and_usb_errors_keep_only_relevant_advice(self):
+        from minecraft_playden.gui_components import choose_directory, error_message
+        from minecraft_playden.transfer import TransferError
+        window = QWidget()
+        window.showMaximized()
+        def minimize(*args):
+            window.showMinimized()
+            return ''
+        with patch('minecraft_playden.gui_components.QFileDialog.getExistingDirectory', side_effect=minimize):
+            self.assertEqual(choose_directory(window, 'Folder'), '')
+        self.assertTrue(window.isMaximized())
+        self.assertFalse(window.isMinimized())
+        window.close()
+        self.assertEqual(error_message(TransferError('Drive removed')), 'Drive removed')
+
     def test_many_worker_progress_signals_and_interpreter_shutdown_are_safe(self):
         # A real package emits thousands of progress signals. Keep this in a
         # subprocess so a native binding regression reports failure safely.
