@@ -82,6 +82,20 @@ jobs:
         with:
           name: Receiver-${{ needs.source.outputs.sha }}
           path: dist/receiver
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify Windows JDK selection
+        shell: pwsh
+        run: |
+          foreach ($tool in 'java', 'javac') {
+            $expected = Join-Path $env:JAVA_HOME "bin\$tool.exe"
+            $actual = (Get-Command "$tool.exe").Source
+            if ($actual -ne $expected) { throw "Expected $expected, found $actual" }
+          }
+          java -version
+          javac -version
       - name: Windows path aliases and GUI worker completion regressions
         env:
           QT_QPA_PLATFORM: offscreen
