@@ -4,21 +4,62 @@ from pathlib import Path
 import shutil
 
 from PySide6.QtCore import QObject, Signal, Slot, Qt, QStorageInfo
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QMenu, QVBoxLayout, QWidget, QToolButton, QFormLayout
 
 from .operations import CancellationToken, OperationCancelled
 from .progress import ProgressCallback
-from .volumes import DriveTarget
+from .volumes import DriveTarget, DriveUnavailable
 from .drive_discovery import external_mounts
 from .formatting import format_drive_space, format_size
 from .exporter import INSTRUCTIONS
-from .transfer import InsufficientSpace
+from .transfer import InsufficientSpace, TransferError
+from .network_protocol import NetworkTransferError
 from .usb_queue import destination_paths
+
+
+def choose_directory(parent: QWidget, title: str, initial: str = '', *, new: bool = False) -> str:
+    window = parent.window()
+    state = window.windowState()
+    try:
+        if new:
+            return QFileDialog.getSaveFileName(parent, title, initial)[0]
+        return QFileDialog.getExistingDirectory(parent, title, initial)
+    finally:
+        if window.isMinimized() and not state & Qt.WindowState.WindowMinimized:
+            window.setWindowState(state)
+            window.activateWindow()
+
+
+class AdvancedSection(QWidget):
+    """Disclosure groups always start collapsed; their option values live separately."""
+    def __init__(self, title: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.toggle = QToolButton()
+        self.toggle.setText(title)
+        self.toggle.setCheckable(True)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setArrowType(Qt.ArrowType.RightArrow)
+        layout.addWidget(self.toggle)
+        self.content = QWidget()
+        self.form = QFormLayout(self.content)
+        self.content.hide()
+        layout.addWidget(self.content)
+        self.toggle.toggled.connect(self.set_expanded)
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.content.setVisible(expanded)
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        if self.toggle.isChecked() != expanded:
+            self.toggle.setChecked(expanded)
 
 
 def error_message(exc: Exception) -> str:
     """Actionable desktop errors without Python tracebacks or exception prefixes."""
     detail = str(exc) or 'The operation could not finish.'
+    if isinstance(exc, (NetworkTransferError, TransferError, DriveUnavailable)):
+        return detail
     if isinstance(exc, PermissionError):
         return f'{detail}\nChoose a writable output/cache folder and check file permissions.'
     if isinstance(exc, FileNotFoundError):
@@ -79,7 +120,7 @@ class CompletionDialog(QDialog):
                 'Safely eject the drive in your operating system before unplugging it.' if transferred else
                 ('Instance files were preserved and their import metadata validated. This is not a launch-ready package; '
                  'it has no generated Java command or Playden launch recipe.' if file_only else
-                 'Export validation passed. Your package is ready to copy to USB. Console/mod testing is still required.\n\n' + INSTRUCTIONS))
+                 'Export validation passed. Your package is ready to send over LAN or copy to USB. Console/mod testing is still required.\n\n' + INSTRUCTIONS))
         self.detail = QPlainTextEdit(text)
         self.detail.setReadOnly(True)
         self.detail.setMinimumHeight(120)
@@ -102,6 +143,14 @@ class CompletionDialog(QDialog):
         available = screen.availableGeometry() if screen is not None else None
         self.resize(min(680, available.width() - 32) if available is not None else 680,
                     min(440, available.height() - 48) if available is not None else 440)
+
+    def add_ps5_action(self, callback: Callable[[], None]) -> None:
+        self.ps5_button = QPushButton('Send to PS5 (LAN)…')
+        self.ps5_button.clicked.connect(self.accept)
+        self.ps5_button.clicked.connect(callback)
+        layout = self.layout()
+        assert layout is not None
+        layout.addWidget(self.ps5_button)
 
 
 class QueueCompletionDialog(QDialog):
@@ -142,6 +191,14 @@ class QueueCompletionDialog(QDialog):
         available = screen.availableGeometry() if screen is not None else None
         self.resize(min(720, available.width() - 32) if available is not None else 720,
                     min(480, available.height() - 48) if available is not None else 480)
+
+    def add_ps5_action(self, callback: Callable[[], None]) -> None:
+        self.ps5_button = QPushButton('Send to PS5 (LAN)…')
+        self.ps5_button.clicked.connect(self.accept)
+        self.ps5_button.clicked.connect(callback)
+        layout = self.layout()
+        assert layout is not None
+        layout.addWidget(self.ps5_button)
 
 
 def drive_label(storage: QStorageInfo) -> str:
@@ -226,7 +283,7 @@ class DriveDialog(QDialog):
 
     @Slot()
     def browse(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, 'Select a folder on the mounted USB/external drive')
+        folder = choose_directory(self, 'Select a folder on the mounted USB/external drive')
         if folder:
             storage = QStorageInfo(folder)
             root = Path(storage.rootPath())

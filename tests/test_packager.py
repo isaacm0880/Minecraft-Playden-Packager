@@ -22,6 +22,8 @@ from minecraft_playden.volumes import DriveTarget, VolumeIdentity
 from minecraft_playden.desktop import LocalBuildRequest
 from minecraft_playden.discovery import Installation, discover
 
+from runtime_fixtures import pe
+
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures/version.json').read_text())
 
 
@@ -87,6 +89,9 @@ class PackagerTests(unittest.TestCase):
     def test_full_build_validate_tamper_and_preserve(self):
         self._full_build_validate_tamper_and_preserve('local')
 
+    def test_disabled_controller_vanilla_package_and_usb_copy(self):
+        self._full_build_validate_tamper_and_preserve('desktop-usb', controller_layout=False)
+
     def test_build_preserves_instance_data_and_saves_by_default(self):
         self._full_build_validate_tamper_and_preserve('local-instance')
 
@@ -117,10 +122,10 @@ class PackagerTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._full_build_validate_tamper_and_preserve(mode, missing_floatlist=True)
 
-    def _full_build_validate_tamper_and_preserve(self, mode, missing_floatlist=False, cancel_stage=None, exclude_saves=False):
+    def _full_build_validate_tamper_and_preserve(self, mode, missing_floatlist=False, cancel_stage=None, exclude_saves=False, controller_layout=True):
         native = archive({'windows/x64/lwjgl.dll': b'MZnative', 'META-INF/test': b'ignore'})
-        java = archive({'jdk/bin/java.exe': b'MZjava', 'jdk/bin/server/jvm.dll': b'MZjvm',
-                        'jdk/release': b'JAVA_VERSION="25"'})
+        java = archive({'jdk/bin/java.exe': pe(), 'jdk/bin/server/jvm.dll': pe(),
+                        'jdk/release': b'JAVA_VERSION="25"\nOS_NAME="Windows"\nOS_ARCH="x86_64"'})
         asset = b'sound'
         sha = hashlib.sha1(asset).hexdigest()
         index = {'objects': {'sound/test': {'hash': sha, 'size': len(asset)}}}
@@ -186,9 +191,9 @@ class PackagerTests(unittest.TestCase):
                         jar.parent.mkdir(parents=True)
                         jar.write_bytes((fixture / 'client.jar').read_bytes())
                     installation = discover([launcher_root], include_defaults=False).installations[0]
-                action = lambda: LocalBuildRequest(installation, output, root / 'cache').run(report, token)
+                action = lambda: LocalBuildRequest(installation, output, root / 'cache', allow_runtime_download=True, controller_layout=controller_layout).run(report, token)
             else:
-                action = lambda: build(output, Downloader(root / 'cache', token), source, progress=report, cancellation=token, exclude_saves=exclude_saves)
+                action = lambda: build(output, Downloader(root / 'cache', token, allow_runtime_download=True), source, progress=report, cancellation=token, exclude_saves=exclude_saves, controller_layout=controller_layout)
             if cancel_stage and cancel_stage != 'complete':
                 with self.assertRaises(OperationCancelled):
                     action()
@@ -204,39 +209,41 @@ class PackagerTests(unittest.TestCase):
                 return
             action()
             self.assertEqual(validate(output), [])
-            self.assertTrue((output / 'recipe.json').is_file())
+            self.assertTrue((output / 'playden/recipe.json').is_file())
+            document = json.loads((output / 'playden/recipe.json').read_text())
+            self.assertEqual('defaults' in document, controller_layout)
             self.assertFalse((output / 'launch.args').exists())
             self.assertIn('Minecraft fixture', (output / 'PLAYDEN.txt').read_text())
             inventory = json.loads((output / 'package.json').read_text())
-            self.assertIn('recipe.json', inventory['files'])
+            self.assertIn('playden/recipe.json', inventory['files'])
             self.assertNotIn('launch.args', inventory['files'])
             # Even a rehashed recipe must match the package's version and paths.
             from minecraft_playden.recipe import generate as generate_recipe
-            recipe_path = output / 'recipe.json'
+            recipe_path = output / 'playden/recipe.json'
             original_recipe = recipe_path.read_bytes()
             manifest_path = output / 'package.json'
             original_manifest = manifest_path.read_bytes()
             invalid = generate_recipe('Minecraft other')
             recipe_path.write_text(json.dumps(invalid))
-            inventory['files']['recipe.json'] = hashlib.sha256(recipe_path.read_bytes()).hexdigest()
+            inventory['files']['playden/recipe.json'] = hashlib.sha256(recipe_path.read_bytes()).hexdigest()
             manifest_path.write_text(json.dumps(inventory))
             self.assertTrue(any('Recipe differs' in error for error in validate(output)))
             recipe_path.write_bytes(original_recipe)
             manifest_path.write_bytes(original_manifest)
-            for missing in ('recipe.json', 'playden.args', 'java/bin/java.exe'):
+            for missing in ('playden/recipe.json', 'playden.args', 'java/bin/java.exe'):
                 path = output / missing
                 original = path.read_bytes()
                 path.unlink()
                 self.assertTrue(validate(output), missing)
                 path.write_bytes(original)
             inventory = json.loads(original_manifest)
-            del inventory['files']['recipe.json']
+            del inventory['files']['playden/recipe.json']
             manifest_path.write_text(json.dumps(inventory))
-            self.assertIn('Required file absent from inventory: recipe.json', validate(output))
+            self.assertIn('Required file absent from inventory: playden/recipe.json', validate(output))
             manifest_path.write_bytes(original_manifest)
             self.assertEqual(validate(output), [])
             if checker := os.environ.get('PLAYDEN_RECIPE_CHECK'):
-                result = subprocess.run([checker, str(output / 'recipe.json')], capture_output=True, text=True)
+                result = subprocess.run([checker, str(output / 'playden/recipe.json')], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
             if mode == 'local-instance':
                 game = output / 'instances/default/minecraft'

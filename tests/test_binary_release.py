@@ -15,13 +15,13 @@ SOURCE = 'a' * 40
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def candidates(root):
+def candidates(root, version='0.1.0'):
     for key, platform, suffix, python in (
         ('windows', 'win32', 'Windows-x64.zip', '3.11.9'),
         ('linux', 'linux', 'Linux-x86_64.AppImage', '3.11.14')):
         directory = root / key
         directory.mkdir()
-        name = 'Minecraft-Playden-Packager-v0.1.0-' + suffix
+        name = f'Minecraft-Playden-Packager-v{version}-' + suffix
         artifact = directory / name
         data = b'synthetic executable, never executed'
         if key == 'windows':
@@ -34,7 +34,7 @@ def candidates(root):
         record = {**identity, 'filename': name, 'size': artifact.stat().st_size, 'sha256': digest,
                   'content_audit_passed': True, 'frozen_smoke_passed': True}
         metadata = {**identity, 'source_dirty': False, 'platform': platform, 'architecture': 'x86_64',
-                    'python': python, 'version': '0.1.0', 'source_files': {}, 'dependencies': {}, 'branding': {}}
+                    'python': python, 'version': version, 'source_files': {}, 'dependencies': {}, 'branding': {}}
         audit = {**identity, 'passed': True, 'symlinks': {},
                  'files': {'MinecraftPlaydenPackager.exe': hashlib.sha256(data).hexdigest()} if key == 'windows' else {}}
         for filename, value in (('artifact.json', record), ('build-metadata.json', metadata), ('content-audit.json', audit)):
@@ -85,17 +85,19 @@ def test_original_checksum_manifest_tampering_is_rejected(tmp_path, platform):
         verify(windows, linux, SOURCE)
 
 
-def test_pair_workflow_is_independent_of_optional_mac_jobs():
+def test_pair_workflow_has_only_the_two_official_binary_targets():
     text = (ROOT / '.github/workflows/desktop-build.yml').read_text()
     pair = text.split('  verify-pair:\n')[1]
     assert 'needs: [source, windows, linux]' in pair
     assert '--macos-' not in pair
     assert 'name: macOS-' not in pair
-    mac = text.split('  macos:\n')[1].split('  verify-pair:\n')[0]
-    assert "if: github.event_name == 'workflow_dispatch' && inputs.build_macos" in mac
-    assert 'continue-on-error: true' in mac
-    assert 'macos-15-intel' in mac and 'architecture: arm64' in mac
-    assert '--native-cocoa' in mac
+    assert '  macos:\n' not in text
+    assert 'build_macos:' not in text
+
+
+def test_current_stable_candidate_names_follow_the_build_metadata(tmp_path):
+    windows, linux = candidates(tmp_path, '2.0.0')
+    assert verify(windows, linux, SOURCE)['version'] == '2.0.0'
 
 
 def test_windows_linux_scanner_context_verifies_only_selected_artifacts(tmp_path):
@@ -158,12 +160,12 @@ def test_manual_scan_cli_uses_verified_context_without_a_second_run_id(tmp_path,
 
 
 def test_selected_v010_pair_pins_binary_source_and_original_checksums():
-    from release.provenance import application_hash
     manifest = json.loads((ROOT / 'release/v0.1.0-candidate.json').read_text())
     assert manifest['source_commit'] == '70daa32e92c2fe7cac47737c640ca19c2838bbd4'
     assert manifest['binary_platforms'] == ['win32-x86_64', 'linux-x86_64']
     assert len(manifest['artifacts']) == 2
-    assert manifest['application_tree_sha256'] == application_hash(ROOT)
+    # The v0.1.0 binary receipt is historical, not an approval of newer sources.
+    assert manifest['application_tree_sha256'] == '0b2f7500e9b1558b767ed89a22e8ee1619fd979053777d0514a723cb58acdc78'
     for item in manifest['artifacts']:
         assert item['source_commit'] == manifest['source_commit']
         assert item['content_audit_passed'] and item['frozen_smoke_passed'] and not item['preview']

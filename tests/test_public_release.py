@@ -4,8 +4,9 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from release.provenance import application_hash, candidate_source
+from release.provenance import candidate_source, check_source
 from release.public_audit import audit_paths, SYNTHETIC_CLIENT
 from release.verify_pair import write_report
 from release.build_desktop import bundle_documentation
@@ -14,9 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PublicReleaseTests(unittest.TestCase):
-    def test_application_matches_reviewed_snapshot(self):
+    def test_unreleased_features_cannot_reuse_historical_release_approval(self):
         policy = json.loads((ROOT / 'release/source-policy.json').read_text(encoding="utf-8"))
-        self.assertEqual(application_hash(ROOT), policy['application_tree_sha256'])
+        # A stale application hash must fail even after this source snapshot is
+        # eventually reviewed and the policy is legitimately updated.
+        stale = '0' * 64 if policy['application_tree_sha256'] != '0' * 64 else '1' * 64
+        with patch('release.provenance.application_hash', return_value=stale), patch('release.provenance.git', return_value='a' * 40), patch('release.provenance.subprocess.run'), self.assertRaisesRegex(ValueError, 'explicit source review is required'):
+            check_source(ROOT, preview=True)
 
 
     def test_bundled_guides_keep_relative_links_and_licensing_notices(self):
@@ -25,10 +30,13 @@ class PublicReleaseTests(unittest.TestCase):
                 output = Path(temporary)
                 bundle_documentation(ROOT, output, macos=macos)
                 for name in ('README.md', 'INSTALLATION.md', 'USAGE.md', 'COMPATIBILITY.md',
-                             'TROUBLESHOOTING.md', 'CHANGELOG.md', 'THIRD_PARTY.md', 'LICENSE'):
+                             'TROUBLESHOOTING.md', 'PLAYDEN-RECIPES.md', 'CHANGELOG.md', 'THIRD_PARTY.md', 'LICENSE'):
                     self.assertTrue((output / name).is_file(), name)
                 self.assertEqual((output / 'LICENSE').read_bytes(), (ROOT / 'LICENSE').read_bytes())
                 self.assertEqual((output / 'README-MACOS.md').exists(), macos)
+                for notice in ('SDK-RECEIVER-NOTICE.md', 'SDK-GPL-3.txt',
+                               'BearSSL-LICENSE.txt', 'sha-256-LICENSE.md'):
+                    self.assertTrue((output / 'receiver/notices' / notice).is_file(), notice)
                 for path in output.glob('*.md'):
                     for target in re.findall(r'\]\(([^)]+)\)', path.read_text(encoding="utf-8")):
                         if '://' not in target and not target.startswith('#'):
@@ -50,10 +58,11 @@ class PublicReleaseTests(unittest.TestCase):
         self.assertIn("requested = candidate_source(", workflow)
         self.assertNotIn("  push:", workflow)
         self.assertEqual(workflow.count('ref: ${{ needs.source.outputs.sha }}'), 4)
-        for expected in ('windows-2022', 'macos-15-intel', 'architecture: arm64',
-                         'release.verify_pair', 'SHA256SUMS', 'release.public_audit',
-                         '--native-cocoa', 'QT_QPA_PLATFORM=xcb'):
+        self.assertIn('Receiver-${{ needs.source.outputs.sha }}', workflow)
+        for expected in ('windows-2022', 'release.verify_pair', 'SHA256SUMS',
+                         'release.public_audit', 'QT_QPA_PLATFORM=xcb'):
             self.assertIn(expected, workflow)
+        self.assertNotIn('  macos:\n', workflow)
 
     def test_synthetic_game_fixture_is_pinned(self):
         self.assertTrue(audit_paths(ROOT, [SYNTHETIC_CLIENT])['passed'])

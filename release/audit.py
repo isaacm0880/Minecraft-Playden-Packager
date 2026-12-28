@@ -29,7 +29,14 @@ def audit_tree(root: Path, executable: Path, expected: dict) -> dict:
         if not path.is_file():
             continue
         parts = {part.casefold() for part in path.relative_to(root).parts}
-        if parts & FORBIDDEN_PARTS or path.name.casefold() in FORBIDDEN_FILES or path.suffix.lower() in {'.jar', '.class', '.mca', '.mcr', '.key', '.pfx', '.p12', '.jks', '.keystore'}:
+        from minecraft_playden.java8 import BOOTSTRAP_SHA256
+        resource = 'minecraft_playden/resources/java8/Java8Launch.class'
+        owned_bootstrap = relative == resource or relative.endswith('/' + resource)
+        if owned_bootstrap and hashlib.sha256(path.read_bytes()).hexdigest() != BOOTSTRAP_SHA256:
+            raise ValueError('Owned Java 8 bootstrap checksum mismatch')
+        if (parts & FORBIDDEN_PARTS or path.name.casefold() in FORBIDDEN_FILES
+                or (path.suffix.lower() in {'.jar', '.class', '.mca', '.mcr', '.key', '.pfx', '.p12', '.jks', '.keystore'}
+                    and not owned_bootstrap)):
             raise ValueError(f'Forbidden game/private artifact: {relative}')
         if path.name.startswith(('ld-linux', 'libc.so', 'libGL.so', 'libEGL.so', 'libstdc++.so', 'libgcc_s.so',
                                  'libfontconfig.so', 'libfreetype.so', 'libexpat.so')):
@@ -71,6 +78,15 @@ def audit_tree(root: Path, executable: Path, expected: dict) -> dict:
     for name, checksum in branding['files'].items():
         if hashlib.sha256((icon_root / name).read_bytes()).hexdigest() != checksum:
             raise ValueError(f'Bundled official icon mismatch: {name}')
+    if 'receiver' in expected:
+        receiver_root = infos[0].parent / 'receiver'
+        receiver = json.loads((receiver_root / 'receiver-manifest.json').read_text(encoding='utf-8'))
+        for key, value in expected['receiver'].items():
+            if receiver.get(key) != value:
+                raise ValueError(f'Bundled receiver provenance mismatch: {key}')
+        elf = receiver_root / 'minecraft_playden_receiver.elf'
+        if hashlib.sha256(elf.read_bytes()).hexdigest() != receiver['elf_sha256']:
+            raise ValueError('Bundled receiver ELF checksum mismatch')
     windows_icon_verified = None
     if executable.suffix.lower() == '.exe':
         from .verify_windows_icon import verify

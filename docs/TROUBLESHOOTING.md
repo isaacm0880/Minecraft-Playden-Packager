@@ -19,6 +19,14 @@
   outputs generated in this session qualify. Old/modified packages are retained.
 - **Game fails on PS5 after validation:** validation proves package structure and
   integrity, not compatibility. Check the specific game/loader/mod/runtime combination.
+- **Hotwire staged mods remain pending after restart:** move downloaded mods from
+  Hotwire's staging folder into the instance's actual `mods` folder, then cancel
+  their staged installations in Hotwire settings and restart Minecraft if needed.
+- **LAN receiver will not start:** check that a compatible PS5 ELF loader is already
+  running, the receiver ports are free, and the bundled ELF and manifest pass
+  integrity verification. See [Receiver Manager](PS5_RECEIVER_MANAGER.md).
+- **Fabric preparation cannot find Java:** install a host-native full JDK 17+ with
+  `jdk.compiler`, or select it under **Advanced → Host preparation JDK**.
 - **GUI startup/platform issue:** use the matching architecture and supported desktop.
   Source users should use a virtual environment and the declared GUI dependency;
   do not install the excluded PySide6 version or disable OS security globally.

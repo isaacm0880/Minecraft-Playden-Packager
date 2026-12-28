@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Package local Minecraft Java instances for Playden with a desktop GUI and offline CLI"
 readme = "README.md"
 requires-python = ">=3.11"
+dependencies = ["Pillow>=13,<14"]
 license = "MIT"
 
 [project.scripts]
@@ -17,7 +18,7 @@ minecraft-playden-gui = "minecraft_playden.gui:main"
 [project.optional-dependencies]
 dev = ["mypy>=1.11", "pytest>=8"]
 # 6.12.0 Signal.emit corrupts bool reference counts on Python 3.11 (PYSIDE-3474).
-gui = ["PySide6>=6.8,<7,!=6.12.0"]
+gui = ["PySide6>=6.8,<7,!=6.12.0", "cryptography>=50.0.2"]
 
 [project.urls]
 Repository = "https://github.com/isaacm0880/Minecraft-Playden-Packager"
@@ -30,7 +31,7 @@ version = {attr = "minecraft_playden.__version__"}
 include = ["minecraft_playden*"]
 
 [tool.setuptools.package-data]
-minecraft_playden = ["resources/icons/*.png", "resources/icons/*.ico", "resources/icons/*.icns", "resources/icons/*.json"]
+minecraft_playden = ["resources/icons/*.png", "resources/icons/*.ico", "resources/icons/*.icns", "resources/icons/*.json", "resources/remap/*.java", "resources/java8/*.java", "resources/java8/*.class", "resources/artwork/*.png", "resources/artwork/modloaders/*.png"]
 
 [tool.mypy]
 python_version = "3.11"

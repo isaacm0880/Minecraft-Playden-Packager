@@ -50,6 +50,7 @@ class GuiTests(unittest.TestCase):
         self.window.task_result(DiscoveryResult(tuple(installations)))
 
     def click_header(self, column):
+        self.window.show_paths.setChecked(True)
         self.window.resize(1280, 900)
         self.window.show()
         self.app.processEvents()
@@ -95,7 +96,7 @@ class GuiTests(unittest.TestCase):
                     self.assertEqual(self.window.selected_installation(), installation)
                     self.assertEqual(self.window.source_path.text(), str(installation.instance))
                     self.assertEqual(self.window.client_path.text(), str(installation.client))
-                    self.assertEqual(self.window.output.text(), custom_output)
+                    self.assertEqual(Path(self.window.output.text()), self.root / installation.name)
 
     def test_names_are_case_insensitive_and_versions_use_numeric_components(self):
         versions = ['1.10.12', '26.3', '1.9', '1.10.2', '1.10', '25w10a', '25w9a', 'Unknown']
@@ -238,6 +239,7 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.table.horizontalScrollBar().maximum(), 0)
         self.assertGreaterEqual(self.window.table.columnWidth(6), 240)
         original = self.window.table.height()
+        self.window.show_paths.setChecked(True)
         self.window.resize(1280, 900)
         self.app.processEvents()
         self.assertGreater(self.window.table.height(), original)
@@ -335,6 +337,87 @@ class GuiTests(unittest.TestCase):
         self.window.task_result(self.result)
         self.window.output.setText(str(self.root / 'new-package'))
 
+    def test_receiver_start_progress_reaches_status_and_log_before_error(self):
+        from minecraft_playden.receiver_manager import ReceiverError
+        manager = self.window.receiver_manager
+        manager.host.setText('127.0.0.1')
+        stages = ('Checking receiver ports', 'Connecting to the PS5 ELF loader',
+                  'Uploading receiver payload', 'Waiting for receiver startup',
+                  'Authenticating receiver', 'Receiver ready')
+        def fail_after_progress(*args, **kwargs):
+            for stage in stages:
+                kwargs['progress'](Progress('receiver-test', stage))
+            raise ReceiverError('Receiver startup failed at 127.0.0.1:9026: test failure')
+        with patch('minecraft_playden.gui_receiver.Deployment.start', side_effect=fail_after_progress):
+            manager.start_receiver()
+            self.assertIn('Checking receiver ports', manager.error.text())
+            deadline = time.monotonic() + 5
+            while manager.busy() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.001)
+            self.app.processEvents()
+        self.assertFalse(manager.busy())
+        self.assertEqual(manager.state, 'Error')
+        log = self.window.log.toPlainText()
+        for stage in stages:
+            self.assertIn(stage, log)
+        self.assertIn('127.0.0.1:9026: test failure', log)
+
+    def test_verified_bundled_receiver_hides_sdk_setting(self):
+        from minecraft_playden.gui_receiver import ReceiverManager
+        from minecraft_playden.receiver_manager import ReceiverConfiguration
+        bundled = self.root / 'bundle/receiver.elf'
+        with patch('minecraft_playden.gui_receiver.verified_bundled_receiver_elf', return_value=bundled), \
+             patch('minecraft_playden.gui_receiver.ReceiverConfiguration.load',
+                   return_value=ReceiverConfiguration(self.root / 'missing-sdk', bundled)):
+            manager = ReceiverManager(self.settings)
+        try:
+            form = manager.configuration.layout()
+            self.assertFalse(form.isRowVisible(0))
+            manager.elf.setText(str(self.root / 'custom.elf'))
+            self.assertTrue(form.isRowVisible(0))
+        finally:
+            manager.deleteLater()
+
+    def test_source_mode_retains_sdk_setting(self):
+        from minecraft_playden.gui_receiver import ReceiverManager
+        with patch('minecraft_playden.gui_receiver.verified_bundled_receiver_elf', return_value=None):
+            manager = ReceiverManager(self.settings)
+        try:
+            self.assertTrue(manager.configuration.layout().isRowVisible(0))
+        finally:
+            manager.deleteLater()
+
+    def test_frozen_gui_shows_sdk_when_bundle_manifest_is_missing(self):
+        from minecraft_playden.gui_receiver import ReceiverManager
+        from minecraft_playden.receiver_manager import BOOT_MARKER, ReceiverConfiguration
+        bundle = self.root / 'frozen'
+        elf = bundle / 'receiver/minecraft_playden_receiver.elf'
+        elf.parent.mkdir(parents=True)
+        elf.write_bytes(b'\x7fELF\x02' + BOOT_MARKER + bytes(388))
+        with patch('sys._MEIPASS', str(bundle), create=True), \
+             patch('minecraft_playden.gui_receiver.ReceiverConfiguration.load',
+                   return_value=ReceiverConfiguration(self.root / 'missing-sdk', elf)):
+            manager = ReceiverManager(self.settings)
+        try:
+            self.assertTrue(manager.configuration.layout().isRowVisible(0))
+        finally:
+            manager.deleteLater()
+
+    def test_stop_without_session_credential_explains_safe_recovery(self):
+        from minecraft_playden.receiver_manager import ReceiverInfo, VERSION
+        manager = self.window.receiver_manager
+        manager.host.setText('127.0.0.1')
+        manager.info = ReceiverInfo(VERSION, bytes(32), 9025, 9026)
+        manager.update_controls()
+        self.assertTrue(manager.stop_button.isEnabled())
+        with patch('minecraft_playden.gui_receiver.stop_receiver') as stop:
+            manager.stop_receiver()
+        stop.assert_not_called()
+        self.assertEqual(manager.state, 'Unknown')
+        self.assertIn('Pair first', manager.error.text())
+        self.assertIn('No process was terminated', self.window.log.toPlainText())
+
     def test_supported_fabric_rows_enable_build_and_show_both_versions(self):
         from test_fabric_launch import installed
         for layout in ('prism', 'multimc', 'official'):
@@ -397,7 +480,7 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.window.build_button.isEnabled())
         self.assertIn('Existing folders', self.window.build_reason.text())
 
-    def test_switching_selection_updates_fields_and_preserves_user_output(self):
+    def test_switching_selection_updates_fields_and_output_name(self):
         other = self.root / 'other'
         other.mkdir()
         (other / 'client.jar').write_bytes(b'other client')
@@ -412,7 +495,7 @@ class GuiTests(unittest.TestCase):
         custom = str(self.root / 'my custom output')
         self.window.output.setText(custom)
         self.window.table.selectRow(0)
-        self.assertEqual(self.window.output.text(), custom)
+        self.assertEqual(Path(self.window.output.text()), self.root / 'Minecraft')
         self.assertEqual(self.window.version.text(), '26.3')
         self.assertTrue(self.window.build_button.isEnabled())
 
@@ -509,6 +592,9 @@ class GuiTests(unittest.TestCase):
         self.completion.assert_called_once_with(self.root / 'new-package', False)
         self.assertTrue(self.window.open_output_button.isEnabled())
         self.assertTrue(self.window.copy_usb_button.isEnabled())
+        with patch('minecraft_playden.gui_app.QDesktopServices.openUrl', return_value=True) as opened:
+            self.window.open_output_button.click()
+        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), (self.root / 'new-package').resolve())
 
     def test_build_failure_shows_error_and_never_reports_success(self):
         self.select_source()
@@ -576,7 +662,7 @@ class GuiTests(unittest.TestCase):
             warning.assert_called_once()
         self.assertTrue(self.window.copy_usb_button.isEnabled())
 
-    def test_explicit_manual_selection_equal_to_suggestion_is_preserved(self):
+    def test_switching_instance_refreshes_explicit_output_with_collision_suffix(self):
         self.select_source()
         path = self.window.output.text()
         with patch('minecraft_playden.gui_app.QFileDialog.getSaveFileName', return_value=(path, '')):
@@ -585,7 +671,7 @@ class GuiTests(unittest.TestCase):
         (self.root / 'other/client.jar').write_bytes(b'client')
         second = Installation('Other', 'MultiMC', '1.21.1', self.root / 'other', self.root / 'other/client.jar')
         self.window.task_result(DiscoveryResult((second,)))
-        self.assertEqual(self.window.output.text(), path)
+        self.assertEqual(Path(self.window.output.text()), Path(path).parent / 'Other-2')
 
     def test_usb_transfer_worker_reports_bytes_and_can_retry_after_failure(self):
         good = self.root / 'validated-package'
@@ -840,7 +926,7 @@ class GuiTests(unittest.TestCase):
                 self.assertIn(name, self.window.build_reason.text())
                 self.assertIn('1 of 3', self.window.build_reason.text())
                 status = self.window.table.item(2, 6).text()
-                self.assertTrue(status.startswith('Broken' if name == 'Forge' else 'Cannot package'))
+                self.assertTrue(status == ('Broken' if name == 'Forge' else 'Untested'))
                 with patch.object(self.window, 'start_task') as start, patch('minecraft_playden.gui_app.QMessageBox.warning'):
                     self.window.start_build()
                     start.assert_not_called()
@@ -863,7 +949,7 @@ class GuiTests(unittest.TestCase):
                         self.assertEqual(self.window.progress_bar.text(), '100%')
                         self.assertIn('Completed', self.window.queue_table.item(0, 1).text())
                         self.assertIn('Completed', self.window.queue_table.item(1, 1).text())
-                self.assertTrue(self.window.table.item(1, 6).text().startswith('Unsupported / Untested'))
+                self.assertTrue(self.window.table.item(1, 6).text() == 'Untested')
 
     def test_untested_confirmation_shows_exact_warning_and_can_decline(self):
         from minecraft_playden.compatibility import UNTESTED_WARNING
@@ -892,11 +978,11 @@ class GuiTests(unittest.TestCase):
         self.jar.unlink()
         self.window.update_build_button()
         self.assertFalse(self.window.build_button.isEnabled())
-        self.assertTrue(self.window.table.item(0, 6).text().startswith('Cannot package'))
+        self.assertTrue(self.window.table.item(0, 6).text() == 'Untested')
         self.jar.write_bytes(original)
         self.window.update_build_button()
         self.assertTrue(self.window.build_button.isEnabled())
-        self.assertTrue(self.window.table.item(0, 6).text().startswith('Tested'))
+        self.assertTrue(self.window.table.item(0, 6).text() == 'Works')
 
     def test_startup_and_completed_scan_stay_idle_after_selection_changes(self):
         self.assertEqual(self.window.progress_bar.text(), '0%')
@@ -909,7 +995,7 @@ class GuiTests(unittest.TestCase):
         self.window.table.clearSelection()
         self.window.table.selectRow(0)
         self.assertEqual(self.window.progress_bar.text(), '0%')
-        self.assertTrue(self.window.table.item(0, 6).text().startswith('Tested'))
+        self.assertTrue(self.window.table.item(0, 6).text() == 'Works')
         self.assertIn('Vanilla', self.window.build_reason.text())
         with patch('minecraft_playden.gui_app.QMessageBox.warning') as warning:
             self.assertTrue(CONFIRM_UNTESTED(self.window, self.window.build_requests()[0]))
@@ -969,7 +1055,7 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.progress_bar.text(), '0%')
         self.assertTrue(self.window.build_button.isEnabled())
 
-    def test_queue_summary_and_open_folder_use_common_parent_for_partial_results(self):
+    def test_queue_summary_opens_parent_then_selected_successful_package(self):
         self.populate([self.sorting_installation(str(i), f'Instance {i}') for i in range(3)])
         self.window.table.selectAll()
         parent = self.root / 'shared'
@@ -1000,7 +1086,9 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), parent.resolve())
             self.window.queue_table.setCurrentCell(1, 1)
             self.window.open_output_button.click()
-            self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), parent.resolve())
+            self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), calls[1].output.resolve())
+            self.window.queue_table.setCurrentCell(0, 1)
+            self.assertFalse(self.window.open_output_button.isEnabled())
 
     def test_zero_success_queue_does_not_open_an_old_package(self):
         old = self.root / 'previous'
