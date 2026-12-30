@@ -573,6 +573,41 @@ class ReleaseGuiTests(unittest.TestCase):
             for destination in copied_destinations:
                 self.assertEqual(validate(destination), [])
 
+    def test_usb_retry_checks_absent_drive_in_worker_and_recovers_without_restart(self):
+        from minecraft_playden.transfer import TransferRequest
+        from minecraft_playden.volumes import DriveUnavailable
+        outputs = self.build_real_usb_queue()
+        stack, drive = self.simulated_usb(self.root / 'USB')
+        main_thread = threading.get_ident()
+        checks, ticks = [], []
+        def absent(target):
+            checks.append(threading.get_ident())
+            time.sleep(.05)
+            raise DriveUnavailable('Selected drive is unavailable; reconnect it and retry')
+        with stack, self.usb_picker(drive), patch.object(self.window, 'show_usb_completion'):
+            self.window.last_transfer = TransferRequest(outputs[0], drive)
+            self.window.transfer_retry_available = True
+            self.window.update_build_button()
+            timer = QTimer(self.window)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: ticks.append(True))
+            with patch.object(type(drive), 'check', autospec=True, side_effect=absent):
+                self.window.retry_usb_button.click()
+                timer.start(0)
+                self.wait()
+            self.assertTrue(ticks)
+            self.assertTrue(checks)
+            self.assertTrue(all(thread != main_thread for thread in checks))
+            self.assertIn('Retrying USB transfer', self.window.log.toPlainText())
+            self.assertIn('unavailable', self.window.log.toPlainText())
+            self.assertFalse(self.window.last_transfer.destination.exists())
+            self.assertTrue(outputs[0].exists())
+            self.assertTrue(self.window.retry_usb_button.isEnabled())
+            self.window.retry_usb_button.click()
+            self.wait()
+            self.assertEqual(self.window.outcome, 'succeeded', self.window.log.toPlainText())
+            self.assertEqual(validate(self.window.last_transfer.destination), [])
+
     def test_usb_queue_cancellation_stops_pending_packages_and_retry_keeps_successes(self):
         from minecraft_playden.transfer import TransferRequest
         outputs = self.build_real_usb_queue()

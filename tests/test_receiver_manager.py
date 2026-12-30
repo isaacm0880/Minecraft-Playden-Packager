@@ -119,7 +119,7 @@ def test_wrong_codes_exhaust_global_five_attempt_budget_without_writes(managed):
         with pytest.raises(ReceiverError, match='locked'):
             pair_receiver('127.0.0.1', running.code, running.control_port)
         assert receiver_status(running.owner).version == VERSION
-        assert not list(running.sandbox.iterdir())
+        assert [p.name for p in running.sandbox.iterdir()] == ['receiver.lock']
 
 
 def test_pairing_expiry_does_not_revoke_high_entropy_owner_credentials(managed):
@@ -140,7 +140,7 @@ def test_invalid_srp_public_values_cannot_pair_or_write(managed, bad):
         with pytest.raises(OSError):
             session.read(16)
         assert receiver_status(running.owner).version == VERSION
-        assert not list(running.sandbox.iterdir())
+        assert [p.name for p in running.sandbox.iterdir()] == ['receiver.lock']
 
 
 def test_wrong_authentication_and_changed_session_cannot_stop(managed):

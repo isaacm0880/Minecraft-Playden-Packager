@@ -12,7 +12,7 @@ substitutes for the manifest-bound release artifact.
 
 See [setup, recovery and manual physical test commands](../../docs/PS5_LAN_TRANSFER.md)
 and the [wire contract](PROTOCOL.md). The [GUI Receiver Manager](../../docs/PS5_RECEIVER_MANAGER.md) can deploy only on an explicit Start click and stop only an authenticated idle receiver. The payload's only write destinations
-are the import roots `/data/playden-import/`, `/mnt/usb0/playden/import/` and
+are its empty ownership-lock file `/data/playden-packager-receiver.lock`, the import roots `/data/playden-import/`, `/mnt/usb0/playden/import/` and
 their separate staging roots `/data/playden-packager-temp/`,
 `/mnt/usb0/playden-packager-temp/`. Existing package names
 are refused. A six-digit, short-lived PAKE code is generated each session and shown in the PS5 notification. The strong transfer credential is never printed.
@@ -52,3 +52,10 @@ but refuses both locations together. New-layout artwork must be inventoried,
 bounded PNG data with valid dimensions, complete chunks and CRCs. The Python
 packager also fully decodes the PNG before sending. Restart a receiver rebuilt
 from this checkout for these packages; the pairing/wire formats are unchanged.
+
+
+Build `recovery-1` requests the process name `playden-recv` in both thread entry
+points. The loader still determines initial naming; Payload Manager display
+needs verification on the actual loader/firmware. See the focused
+[interruption/restart test](../../docs/PS5_RECEIVER_RECOVERY_TEST.md). No receiver
+operation finds or kills a process by name or PID.

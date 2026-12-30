@@ -1519,26 +1519,22 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def retry_transfer(self) -> None:
-        if not self.busy() and any(record.retryable for record in self.usb_records):
-            request = next(record.request for record in self.usb_records if record.retryable)
-            assert request is not None
-            try:
-                request.drive.check()
-            except OSError:
-                QMessageBox.warning(self, 'Reconnect the drive', 'Reconnect the selected USB drive before retrying failed copies.')
-                return
+        if self.busy():
+            return
+        if any(record.retryable for record in self.usb_records):
+            self.log.appendPlainText('Retrying failed USB copies. Checking the selected drive in the transfer worker…')
+            # Drive identity and staging checks belong to the cancellable worker.
+            # A disconnected or unreadable device must not block Qt's event loop.
             if self.usb_space_error is not None:
                 self.show_usb_space_dialog()
             else:
                 self.retry_usb_queue()
             return
-        if self.busy() or self.last_transfer is None:
+        if self.last_transfer is None:
+            self.status.setText('No USB transfer is available to retry. Choose Copy to USB first.')
+            self.log.appendPlainText(self.status.text())
             return
-        try:
-            self.last_transfer.drive.check()
-        except OSError:
-            QMessageBox.warning(self, 'Reconnect the drive', 'Reconnect the USB drive, then choose Copy to USB and confirm its label/mount point again. Verified staging files will be reused.')
-            return
+        self.log.appendPlainText('Retrying USB transfer. Checking the selected drive in the transfer worker…')
         self.start_transfer(self.last_transfer)
 
     @Slot()
@@ -1580,6 +1576,12 @@ class MainWindow(QMainWindow):
         if self.busy() or self.receiver_manager.busy():
             QMessageBox.information(self, 'Operation in progress', 'Please wait for the operation to finish, or request cancellation, before closing the packager.')
             event.ignore()
+        elif not getattr(self, '_receiver_exit_done', False) and self.receiver_manager.begin_exit():
+            event.ignore()
+            def finish_exit():
+                self._receiver_exit_done = True
+                self.close()
+            self.receiver_manager.exit_finished.connect(finish_exit)
         else:
             self.receiver_manager.shutdown_local()
             self.settings.setValue('layout/instanceSplitter', self.splitter.saveState())

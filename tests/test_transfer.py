@@ -180,6 +180,47 @@ class TransferTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(result.destination), self.original)
         self.assert_source_untouched()
 
+    def test_verification_io_failure_retains_private_staging_and_retry_verifies(self):
+        from minecraft_playden.transfer import _checksum
+        def checksum(path, token, *args):
+            if self.usb in path.parents:
+                raise OSError(errno.EIO, 'verification read failed')
+            return _checksum(path, token, *args)
+        with patch('minecraft_playden.transfer._checksum', side_effect=checksum):
+            with self.assertRaisesRegex(TransferError, 'verification read failed'):
+                self.request.run()
+        self.assertFalse(self.request.destination.exists())
+        self.assertTrue(list((self.usb / 'playden/.packager-transfers').glob('*/payload')))
+        self.assert_source_untouched()
+        result = self.request.run()
+        self.assertEqual(self.snapshot(result.destination), self.original)
+
+    def test_unreadable_staging_retry_reports_error_without_deleting_any_session(self):
+        from minecraft_playden.transfer import _check_private_root
+        token = CancellationToken()
+        def cancel(event):
+            if event.stage == 'transfer-copy':
+                token.cancel()
+        with self.assertRaises(OperationCancelled):
+            self.request.run(cancel, token)
+        private = self.usb / 'playden/.packager-transfers'
+        other = private / 'unrelated-session'
+        other.mkdir()
+        (other / 'sentinel').write_bytes(b'preserve')
+        before = self.snapshot(private)
+        def unreadable(path, drive):
+            if path.parent == private and path != other:
+                raise PermissionError(errno.EACCES, 'staging unreadable')
+            return _check_private_root(path, drive)
+        with patch('minecraft_playden.transfer._check_private_root', side_effect=unreadable):
+            with self.assertRaisesRegex(TransferError, 'staging unreadable'):
+                self.request.run()
+        self.assertEqual(self.snapshot(private), before)
+        self.assertFalse(self.request.destination.exists())
+        self.assert_source_untouched()
+        self.assertEqual(self.snapshot(self.request.run().destination), self.original)
+        self.assertEqual((other / 'sentinel').read_bytes(), b'preserve')
+
     def test_existing_destination_is_never_overwritten_even_if_identical(self):
         self.request.destination.mkdir(parents=True)
         sentinel = self.request.destination / 'unrelated'

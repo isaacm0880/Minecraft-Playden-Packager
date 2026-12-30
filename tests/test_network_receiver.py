@@ -327,7 +327,7 @@ def test_pairing_failure_creates_no_directories(receiver):
     with receiver() as (sandbox, port, token):
         with pytest.raises(NetworkTransferError), paired(port, '0' * 64):
             pass
-        assert sorted(p.name for p in sandbox.iterdir()) == ['usb0']
+        assert sorted(p.name for p in sandbox.iterdir()) == ['receiver.lock', 'usb0']
 
 
 @pytest.mark.parametrize('attack', ['tamper', 'replay', 'oversized'])
@@ -1120,32 +1120,27 @@ def test_owned_stage_and_empty_parent_are_removed_on_all_transfer_outcomes(
     (0, 'internal', 'playden-packager-temp'),
     (1, 'usb0/playden/import', 'usb0/playden-packager-temp'),
 ])
-def test_concurrent_receiver_stages_survive_other_transfer_completion(
-        receiver, tmp_path, destination, import_path, temp_path):
+def test_duplicate_receiver_is_refused_without_disturbing_active_stage(
+        receiver, receiver_binary, tmp_path, destination, import_path, temp_path):
     shared = tmp_path / 'shared-console'
     files = contents()
     files['package.json'] = inventory(files)
-    with receiver(sandbox_root=shared) as (_, port_a, token_a), receiver(sandbox_root=shared) as (_, port_b, token_b):
-        with paired(port_b, token_b) as session_b:
-            upload(session_b, files, destination=destination, name='Second')
-            with paired(port_a, token_a) as session_a:
-                upload(session_a, files, destination=destination, name='First')
-                verify(session_a)
-                session_a.send(COMMIT)
-                session_a.ack()
-            deadline = time.monotonic() + 3
-            while len(list((shared / temp_path).glob('.pdlan-*'))) > 1 and time.monotonic() < deadline:
-                time.sleep(.01)
-            assert len(list((shared / temp_path).glob('.pdlan-*/package'))) == 1
-            verify(session_b)
-            session_b.send(COMMIT)
-            session_b.ack()
-        deadline = time.monotonic() + 3
-        while (shared / temp_path).exists() and time.monotonic() < deadline:
-            time.sleep(.01)
-        assert not (shared / temp_path).exists()
-        for name in ('First', 'Second'):
-            assert (shared / import_path / name / 'recipe.json').read_bytes() == files['recipe.json']
+    with receiver(sandbox_root=shared) as (_, port, token):
+        with paired(port, token) as session:
+            upload(session, files, destination=destination, name='First')
+            stages = list((shared / temp_path).glob('.pdlan-*/package'))
+            assert len(stages) == 1
+            duplicate = subprocess.run([str(receiver_binary), '--bind', '127.0.0.1',
+                '--port', '0', '--control-port', '0', '--test-root', str(shared)],
+                capture_output=True, timeout=3)
+            assert duplicate.returncode == 1
+            assert b'ownership lock unavailable' in duplicate.stderr
+            assert stages[0].is_dir()
+            verify(session)
+            session.send(COMMIT)
+            session.ack()
+        wait_clean(shared)
+        assert (shared / import_path / 'First' / 'recipe.json').read_bytes() == files['recipe.json']
 
 
 @pytest.mark.parametrize('destination,temp_path', [(0, 'playden-packager-temp'), (1, 'usb0/playden-packager-temp')])

@@ -359,7 +359,7 @@ class TransferRequest:
         except OperationCancelled:
             raise OperationCancelled('USB transfer cancelled. No success was reported. Retry Copy to USB to reuse verified staging files.') from None
         except (OSError, ValueError) as exc:
-            raise TransferError(f'USB transfer failed: {exc}. Incomplete staging data is retained under playden/.packager-transfers for retry; no unrelated files were deleted.') from exc
+            raise TransferError(f'USB transfer failed: {exc}. Reconnect the selected drive and retry; if staging is unreadable, check the drive before retrying. Local output is retained. Incomplete staging data is retained under playden/.packager-transfers for retry; no unrelated files were deleted.') from exc
 
     def _run(self, progress: ProgressCallback | None, token: CancellationToken, leases: ExitStack) -> TransferResult:
         started = time.monotonic()
