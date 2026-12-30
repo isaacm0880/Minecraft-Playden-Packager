@@ -114,10 +114,11 @@ hardware evidence; the original GUI freeze and corruption causes remain unknown.
 Previously successful Vanilla/Fabric packaging, gameplay and keyboard tests need
 no repeat solely for this change. Existing unrelated Fabric runtime acceptance
 and release/licensing blockers from PR #68 remain outside this integration.
-The desktop source policy still pins its previously reviewed application hash;
-this draft does not approve a new desktop release candidate or bypass that gate.
-A reviewer must approve/pin the integrated application before building new frozen
-desktop candidates. The receiver itself was built independently as documented.
+The follow-up request authorised preparing matching desktop test candidates.
+After reviewing the integrated application and CI evidence, the source policy
+pins application snapshot `e6983c456c8ff348c7c9999be01afb04d9b6daa7`.
+Exact-commit, clean-source, content-audit, receiver-manifest and frozen-smoke
+gates remain enabled. This permits test builds, not a merge or release.
 
 ## Changed files
 
@@ -145,3 +146,18 @@ desktop candidates. The receiver itself was built independently as documented.
 - `tests/test_receiver_manager.py`
 - `tests/test_receiver_recovery.py`
 - `tests/test_transfer.py`
+
+
+## Native CI and candidate preparation follow-up
+
+The first PR run passed both Linux jobs (Python 3.11/3.14) and leak-enabled
+receiver sanitizer integration. Both Windows jobs failed only the new EIO/EACCES
+fault-injection tests: they compared unresolved fixture paths with canonical
+worker paths, so no failure was injected. The tests now use the captured
+`DriveTarget.root` for destination matching. Production transfer behaviour was
+unchanged by this correction. Matching desktop/receiver candidates are prepared
+on the draft branch only; no console deployment or release is authorised.
+
+Follow-up local validation: 48 passed, 3 skipped, 120 subtests passed; the two
+fault-injection tests explicitly use aliased fixture paths. Source content audit,
+diff checks and the refreshed source-policy preview validation passed.

@@ -181,9 +181,14 @@ class TransferTests(unittest.TestCase):
         self.assert_source_untouched()
 
     def test_verification_io_failure_retains_private_staging_and_retry_verifies(self):
+        # Exercise two spellings without requiring Windows symlink privileges.
+        alias = self.root / 'drive-alias'
+        alias.mkdir()
+        self.usb = alias / '..' / 'USB'
+        self.assertNotEqual(self.usb, self.drive.root)
         from minecraft_playden.transfer import _checksum
         def checksum(path, token, *args):
-            if self.usb in path.parents:
+            if self.drive.root in path.parents:
                 raise OSError(errno.EIO, 'verification read failed')
             return _checksum(path, token, *args)
         with patch('minecraft_playden.transfer._checksum', side_effect=checksum):
@@ -196,6 +201,11 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.snapshot(result.destination), self.original)
 
     def test_unreadable_staging_retry_reports_error_without_deleting_any_session(self):
+        # Exercise two spellings without requiring Windows symlink privileges.
+        alias = self.root / 'drive-alias'
+        alias.mkdir()
+        self.usb = alias / '..' / 'USB'
+        self.assertNotEqual(self.usb, self.drive.root)
         from minecraft_playden.transfer import _check_private_root
         token = CancellationToken()
         def cancel(event):
@@ -203,7 +213,7 @@ class TransferTests(unittest.TestCase):
                 token.cancel()
         with self.assertRaises(OperationCancelled):
             self.request.run(cancel, token)
-        private = self.usb / 'playden/.packager-transfers'
+        private = self.drive.root / 'playden/.packager-transfers'
         other = private / 'unrelated-session'
         other.mkdir()
         (other / 'sentinel').write_bytes(b'preserve')
