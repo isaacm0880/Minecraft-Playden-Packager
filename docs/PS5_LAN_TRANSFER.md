@@ -231,7 +231,9 @@ not change GUI sending. See the performance guide for controlled manual trials.
    retrying. Local outputs remain.
 5. Open the confirmed path through Playden's **Play from Import Folder**, then
    use **Stop Receiver** when idle. Stop never interrupts an active transfer.
-   Closing the app only closes its local SDK connection, not remote shutdown.
+   Normal app close requests authenticated shutdown in a worker unless **Keep
+   receiver running when closing the app** is selected. Network loss or forced
+   termination can leave the receiver running; no force-stop is attempted.
 
 Non-sensitive settings are remembered. Session secrets and codes are not.
 Buffered receiver reads remain the default; **Pipeline files (experimental)** under **Transfer advanced options** (`--pipeline-files` in CLI) is optional and initially disabled. See the

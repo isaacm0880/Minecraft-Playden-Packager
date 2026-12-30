@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
@@ -20,6 +21,7 @@
 #ifdef PS5_RECEIVER
 #include <sys/mount.h>
 #include <sys/param.h>
+#include <sys/syscall.h>
 #endif
 #include "package.h"
 #include "paths.h"
@@ -29,14 +31,70 @@ static _Atomic int stopping;
 static const char *roots[] = {"/data/playden-import", "/mnt/usb0/playden/import"};
 static const char *temp_roots[] = {"/data/playden-packager-temp",
                                    "/mnt/usb0/playden-packager-temp"};
-#define RECEIVER_BUILD "v0.4-manager-2"
+#define RECEIVER_BUILD "recovery-1"
+static _Atomic int receiver_name_error;
 #ifdef HOST_TEST
 static char test_root[1024];
 static uint64_t test_free = UINT64_MAX;
 static uint64_t test_write_limit = UINT64_MAX, test_written;
 static int test_stage_device_mismatch, test_rename_errno, test_pause_cleanup, test_permission_errno;
-static int test_cleanup_errno;
+static int test_cleanup_errno, test_data_select_errno, test_control_select_errno;
 #endif
+/* PS5's thread-name syscall also sets the process name. Each entry point
+   uses the same name because the last thread named wins on this platform. */
+static void receiver_identity(void) {
+#ifdef PS5_RECEIVER
+    ReceiverSyscall call = receiver_syscall4(SYS_thr_set_name, (uintptr_t)-1,
+                                             (uintptr_t)"playden-recv", 0, 0);
+    if (receiver_syscall_result(call.value, call.failed) < 0) receiver_name_error = errno;
+#endif
+}
+/* Loader stdout is optional telemetry. A disconnected or undrained loader
+   must never prevent session cleanup, authenticated Stop or the next accept. */
+static void nonblocking_logs(void) {
+    int descriptors[] = {STDOUT_FILENO, STDERR_FILENO};
+    for (size_t i = 0; i < 2; ++i) {
+        int flags = fcntl(descriptors[i], F_GETFL);
+        if (flags < 0 || fcntl(descriptors[i], F_SETFL, flags | O_NONBLOCK) < 0) {
+            int sink = open("/dev/null", O_WRONLY);
+            if (sink >= 0) {
+                if (dup2(sink, descriptors[i]) < 0) close(descriptors[i]);
+                if (sink != descriptors[i]) close(sink);
+            } else close(descriptors[i]);
+        }
+    }
+}
+/* Hold the inode for our whole lifetime; never unlink it (including on exit).
+   No PID file, process search or signal to another payload is involved. */
+static int lock_receiver_fd(int fd) {
+#ifdef PS5_RECEIVER
+    ReceiverSyscall call = receiver_syscall4(SYS_flock, fd, LOCK_EX | LOCK_NB, 0, 0);
+    return receiver_syscall_result(call.value, call.failed) == 0;
+#else
+    return flock(fd, LOCK_EX | LOCK_NB) == 0;
+#endif
+}
+static int receiver_lock(void) {
+    char path[1200];
+#ifdef HOST_TEST
+    snprintf(path, sizeof(path), "%s/receiver.lock", test_root);
+#else
+    snprintf(path, sizeof(path), "/data/playden-packager-receiver.lock");
+#endif
+    int fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    struct stat info;
+    if (fd < 0) return -1;
+    if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+        info.st_uid != geteuid() || !lock_receiver_fd(fd)) {
+        close(fd); return -1;
+    }
+    return fd;
+}
+static int session_socket(int fd, long microseconds) {
+    struct timeval timeout = {0, microseconds};
+    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+           setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+}
 static void stop_receiver(int sig) {
     (void)sig;
     stopping = 1;
@@ -73,6 +131,7 @@ static void hex(const uint8_t *bytes, size_t n, char *out) {
     }
     out[n * 2] = 0;
 }
+static void pairing_notification(const char *code);
 #include "management.h"
 static void show_pairing(const char *address, unsigned port, const char *code) {
     printf("PDLAN/2 address=%s port=%u control_port=%u version=%s\n",
@@ -87,12 +146,15 @@ static void show_pairing(const char *address, unsigned port, const char *code) {
         wipe(encoded, sizeof(encoded));
     }
     wipe(payload, sizeof(payload)); wipe(encrypted, sizeof(encrypted));
+    pairing_notification(code);
+}
+static void pairing_notification(const char *code) {
 #ifdef PS5_RECEIVER
     typedef struct { char reserved[45]; char message[3075]; } Notification;
     extern int sceKernelSendNotificationRequest(int, Notification *, size_t, int);
     Notification request; memset(&request, 0, sizeof(request));
     snprintf(request.message, sizeof(request.message),
-             "Playden receiver %s:%u\nPairing code: %s (expires in 5 minutes)", address, port, code);
+             "Playden receiver (playden-recv)\nPairing code: %s (valid until original expiry)", code);
     sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
     wipe(&request, sizeof(request));
 #else
@@ -952,6 +1014,7 @@ static void tune_socket(int fd, const char *side) {
     }
 }
 int main(int argc, char **argv) {
+    receiver_identity();
     char bind_address[INET_ADDRSTRLEN] = {0};
     uint8_t ports[4];
     for (size_t j = 0; j < 4; ++j) ports[j] = bootstrap_slot[BOOT_MARKER_SIZE + 384 + j];
@@ -961,7 +1024,7 @@ int main(int argc, char **argv) {
     int once = 0;
 #ifdef HOST_TEST
     int test_legacy_token = 0, credential_fd = -1;
-    unsigned test_pairing_ttl = 300;
+    unsigned test_pairing_ttl = 300, test_session_ttl = 3600;
     if (!getnum(ports + 2, 2)) control_port = 0;
 #endif
     for (int i = 1; i < argc; i++) {
@@ -990,10 +1053,19 @@ int main(int argc, char **argv) {
         }
 #ifdef HOST_TEST
         else if (!strcmp(argv[i], "--test-legacy-token")) { test_legacy_token = 1; }
+        else if ((!strcmp(argv[i], "--test-data-select-errno") ||
+                  !strcmp(argv[i], "--test-control-select-errno")) && i + 1 < argc) {
+            int control = !strcmp(argv[i], "--test-control-select-errno");
+            int error = atoi(argv[++i]);
+            if (error <= 0 || error > 4095) return 2;
+            if (control) test_control_select_errno = error; else test_data_select_errno = error;
+        }
         else if (!strcmp(argv[i], "--test-credentials-fd") && i + 1 < argc) {
             credential_fd = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--test-pairing-ttl") && i + 1 < argc) {
             test_pairing_ttl = (unsigned)atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--test-session-ttl") && i + 1 < argc) {
+            test_session_ttl = (unsigned)atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--test-root") && i + 1 < argc) {
             if (strlen(argv[++i]) >= sizeof(test_root))
                 return 2;
@@ -1083,10 +1155,15 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &action, NULL);
     umask(0077);
     setbuf(stdout, NULL);
+    nonblocking_logs();
+    int ownership = receiver_lock();
+    if (ownership < 0) {
+        fprintf(stderr, "Receiver ownership lock unavailable; no receiver started.\n");
+        return 1;
+    }
     metric_probe_clock();
     int listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (listener < 0)
-        return 1;
+    if (listener < 0) { close(ownership); return 1; }
     int yes = 1;
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     /* Configure silently until the pairing banner (host harness contract). */
@@ -1098,18 +1175,18 @@ int main(int argc, char **argv) {
         listen(listener, 2) < 0) {
         perror("receiver bind/listen");
         close(listener);
-        return 1;
+        close(ownership); return 1;
     }
     socklen_t size = sizeof(address);
     getsockname(listener, (struct sockaddr *)&address, &size);
     manager.data_port = ntohs(address.sin_port);
     manager.listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (manager.listener < 0) { close(listener); return 1; }
+    if (manager.listener < 0) { close(listener); close(ownership); return 1; }
     setsockopt(manager.listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     address.sin_port = htons((uint16_t)control_port);
     if (bind(manager.listener, (struct sockaddr *)&address, sizeof(address)) < 0 ||
         listen(manager.listener, 2) < 0) {
-        perror("receiver control bind/listen"); close(manager.listener); close(listener); return 1;
+        perror("receiver control bind/listen"); close(manager.listener); close(listener); close(ownership); return 1;
     }
     size = sizeof(address); getsockname(manager.listener, (struct sockaddr *)&address, &size);
     manager.control_port = ntohs(address.sin_port);
@@ -1120,7 +1197,7 @@ int main(int argc, char **argv) {
     double started_at = manager_now();
     if (started_at < 0) {
         fprintf(stderr, "Monotonic clock unavailable; receiver not started.\n");
-        close(manager.listener); close(listener); wipe(manager.master, 32); wipe(manager.code, sizeof(manager.code)); return 1;
+        close(manager.listener); close(listener); wipe(manager.master, 32); wipe(manager.code, sizeof(manager.code)); close(ownership); return 1;
     }
     manager.pair_deadline = started_at + 300;
 #ifdef HOST_TEST
@@ -1130,7 +1207,7 @@ int main(int argc, char **argv) {
         uint8_t test_credentials[70];
         memcpy(test_credentials, manager.master, 32); memcpy(test_credentials + 32, manager.code, 6);
         memcpy(test_credentials + 38, manager.id, 32);
-        if (write(credential_fd, test_credentials, sizeof(test_credentials)) != sizeof(test_credentials)) return 1;
+        if (write(credential_fd, test_credentials, sizeof(test_credentials)) != sizeof(test_credentials)) { close(ownership); return 1; }
         close(credential_fd); wipe(test_credentials, sizeof(test_credentials));
     }
     if (test_legacy_token) {
@@ -1142,10 +1219,17 @@ int main(int argc, char **argv) {
     show_pairing(bind_address, manager.data_port, manager.code);
     pthread_t control_thread;
     if (pthread_create(&control_thread, NULL, control_loop, NULL)) {
-        close(manager.listener); close(listener); wipe(manager.master, 32); wipe(manager.code, sizeof(manager.code)); return 1;
+        close(manager.listener); close(listener); wipe(manager.master, 32); wipe(manager.code, sizeof(manager.code)); close(ownership); return 1;
     }
+    printf("receiver_identity process=playden-recv pid=%ld name_errno=%d build=%s\n",
+           (long)getpid(), (int)receiver_name_error, RECEIVER_BUILD);
     tune_socket(listener, "listener");
+    /* Preserve the existing credential lifetime, including finishing an active
+       transfer before expiry. Recovery never extends credentials indefinitely. */
     double expiry = started_at + 3600;
+#ifdef HOST_TEST
+    expiry = started_at + test_session_ttl;
+#endif
     while (!stopping) {
         double current = manager_now();
         if (current < 0 || current >= expiry) break;
@@ -1153,9 +1237,19 @@ int main(int argc, char **argv) {
         FD_ZERO(&readfds);
         FD_SET(listener, &readfds);
         struct timeval wait = {1, 0};
-        int ready = select(listener + 1, &readfds, NULL, NULL, &wait);
-        if (ready < 0 && errno != EINTR)
-            break;
+        int ready;
+#ifdef HOST_TEST
+        if (test_data_select_errno) {
+            errno = test_data_select_errno; test_data_select_errno = 0; ready = -1;
+        } else
+#endif
+            ready = select(listener + 1, &readfds, NULL, NULL, &wait);
+        if (ready < 0 && errno != EINTR) {
+            /* Keep ownership and the bound listeners during temporary network
+               failures. Back off to avoid spinning on persistent OS errors. */
+            struct timespec pause = {0, 200000000};
+            nanosleep(&pause, NULL);
+        }
         if (ready <= 0)
             continue;
         struct sockaddr_in peer;
@@ -1165,9 +1259,7 @@ int main(int argc, char **argv) {
             continue;
         tune_socket(client, "accepted");
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
-        struct timeval timeout = {15, 0};
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        if (!session_socket(client, 200000)) { close(client); continue; }
         pthread_mutex_lock(&manager.mutex);
         int accepted = private_ip(peer.sin_addr.s_addr) && !stopping;
         if (accepted) manager.busy = 1;
@@ -1183,5 +1275,6 @@ int main(int argc, char **argv) {
     pthread_join(control_thread, NULL);
     wipe(manager.master, sizeof(manager.master)); wipe(manager.paired, sizeof(manager.paired));
     wipe(manager.code, sizeof(manager.code));
+    close(ownership);
     return 0;
 }

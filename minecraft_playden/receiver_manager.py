@@ -53,6 +53,7 @@ class ReceiverInfo:
     control_port: int
     busy: bool = False
     stop_lease: bytes = field(default=b'', repr=False)
+    build: str = ''
 
 
 @dataclass(frozen=True)
@@ -237,7 +238,10 @@ def _info(body: bytes, identity: bytes, control_port: int) -> ReceiverInfo:
                 or type(port) is not int or not 1 <= port <= 65535 or type(control) is not int
                 or control != control_port or type(value['busy']) is not bool):
             raise ValueError()
-        return ReceiverInfo(value['version'], sid, port, control, value['busy'], lease)
+        build = value.get('build', '')
+        if not isinstance(build, str) or re.fullmatch(r'[a-zA-Z0-9._-]{0,64}', build) is None:
+            raise ValueError()
+        return ReceiverInfo(value['version'], sid, port, control, value['busy'], lease, build)
     except UnsupportedReceiver:
         raise
     except (KeyError, ValueError, TypeError, UnicodeError) as exc:
@@ -255,6 +259,17 @@ def identify(host: str, control_port: int = CONTROL_PORT,
         if not 1 <= length <= 768:
             raise ReceiverError('Invalid receiver discovery response.')
         return _info(session.read(length), identity, control_port)
+
+
+def show_pairing_code(host: str, control_port: int = CONTROL_PORT,
+                      cancellation: CancellationToken | None = None) -> None:
+    """Redisplay locally on PS5; never obtain or renew a code over the wire."""
+    token = cancellation or CancellationToken()
+    with _connect(host, control_port, token) as stream:
+        session, _ = _hello(stream, token)
+        session.write(b'R')
+        if session.read(1) != b'\x01':
+            raise ReceiverError('Code cannot be displayed: it is expired, used, locked, or was shown within the last 10 seconds. An authenticated controller can stop the receiver for a fresh deployment; no code was renewed.')
 
 
 def _control_key(paired: PairedReceiver) -> bytes:

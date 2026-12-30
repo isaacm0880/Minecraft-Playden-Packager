@@ -76,10 +76,15 @@ written into either ELF. Keep all services on a trusted private LAN.
 
 IP, SDK/ELF paths, ports and destination are non-sensitive remembered settings.
 Codes, RSA private keys, session credentials and stop leases are never stored in
-QSettings or logs. Closing the GUI disconnects its local loader stream; it does not
-send shutdown. Keep the GUI open until stopping if you need to retain control:
-after closing, an expired/used code cannot recover a forgotten credential.
-Use the loader's own documented manual stop/unload procedure in that situation.
+QSettings or logs. Normal GUI close requests authenticated shutdown in a worker,
+then closes its local loader stream. An eight-second timer cancels a pending
+shutdown wait; unreachable consoles or a busy remote receiver do not prevent
+exit. Local active operations must finish or be explicitly cancelled before
+closing. **Keep receiver running when closing the app** skips the shutdown
+request. Forced termination, network loss, and that preference can leave the
+receiver running; after closing, an expired/used code cannot recover a forgotten
+credential. No force-stop or code renewal is available. The original one-hour
+receiver lifetime remains in effect; fresh deployment creates fresh credentials.
 
 ## Status meanings
 
@@ -96,10 +101,25 @@ Paired sessions are probed every five seconds while the manager is idle. A faile
 probe disables Stop and Send. A changed receiver session clears stale credentials
 and requires pairing again. A live loader stream is not evidence the ELF is alive,
 and a closed stream is not evidence it stopped. The manager never tears
-down an earlier connected loader stream merely to retry Start, nor closes one
-receiver's stream as a side effect of stopping another receiver. Returning to an
-endpoint owned by this window can reuse its in-memory credential only after an
-authenticated Refresh; closing the window forgets it.
+down an earlier connected loader stream while receiver ownership is uncertain,
+nor closes one receiver's stream as a side effect of stopping another receiver.
+Start rechecks both ports: a reachable receiver must authenticate with the
+retained credential for reuse; a busy, unknown or incompatible service prevents
+deployment. Only when both ports refuse may it attempt deployment and reap the
+previous local stream. A live stale loader stream alone no longer blocks this
+recovery. Returning to an endpoint owned by this window retains its in-memory
+credential for authenticated Refresh or Start; closing the window forgets it.
+
+**Show pairing code on PS5** requests a console notification. It never retrieves
+the code over LAN, renews its five-minute validity, or resets the five-attempt
+budget. Requests are limited to one every ten seconds; used, expired or locked
+codes cannot be displayed. An authenticated controller can Stop then Start for
+a fresh session. Public discovery remains insufficient to enable Send or Stop.
+
+The GUI displays the optional `recovery-1` build field from this receiver.
+Refused connections include the target address/port and errno; timeouts preserve
+Unknown status and advise reconnection and Refresh. See the focused
+[recovery procedure](PS5_RECEIVER_RECOVERY_TEST.md) for this change.
 
 ## Loader limitations and trust
 

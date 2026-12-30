@@ -46,6 +46,8 @@ def preferences(tmp_path):
     with patch('minecraft_playden.gui_app.QSettings', side_effect=lambda *args: QSettings(path, QSettings.Format.IniFormat)), patch('minecraft_playden.gui_app.QTimer.singleShot'):
         yield create, lambda: QSettings(path, QSettings.Format.IniFormat)
     for window in windows:
+        # Lifecycle behaviour is tested separately with explicit worker waits.
+        window.receiver_manager.shutdown_local()
         window.close()
         window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

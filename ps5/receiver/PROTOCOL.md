@@ -217,6 +217,13 @@ A management connection receives `PDMGR2\r\n` (8 bytes) and the session ID
 - `I`: public discovery. Server sends a u16 JSON length (at most 768), then JSON
   containing protocol=2, exact build version, session ID, data/control ports, busy
   flag and empty stop lease. This is unverified and must not enable Send or Stop.
+- `R`: redisplay the still-valid code in a local PS5 notification. Server sends
+  one byte, 1 if admitted or 0 otherwise, then closes. No code or password-derived
+  value is returned. Admission requires an unused code, original five-minute
+  deadline, fewer than five pairing attempts, and at least ten seconds since the
+  last admitted redisplay request. This does not renew a code, change credentials,
+  reset attempts, or authorize data/control operations. This optional operation
+  was added in build `recovery-1`; older v2 receivers close without a response.
 - `P`: six-digit PAKE pairing, below. At most five admitted attempts per receiver
   lifetime, including disconnects/malformed inputs, and only within five minutes
   measured by a monotonic clock. A successful code is consumed. Exhaustion/expiry
@@ -230,7 +237,8 @@ A management connection receives `PDMGR2\r\n` (8 bytes) and the session ID
   the six-digit code is never accepted as a data or control HMAC key.
 
 An authenticated control session must send empty STATUS (9) first. The signed ACK
-contains the same validated status JSON. Unknown protocol/version, wrong session
+contains the same validated status JSON. The optional public `build` field is
+`recovery-1` in this receiver; it is only authenticated when carried by STATUS. Unknown protocol/version, wrong session
 ID or malformed fields fail closed. When idle, status also contains a random
 16-byte `stop_lease`, hex encoded; busy responses contain no lease.
 
@@ -312,3 +320,26 @@ References: [RFC 5054](https://www.rfc-editor.org/rfc/rfc5054),
 [RSA-OAEP](https://www.rfc-editor.org/rfc/rfc8017).
 Independent synthetic SRP premaster-secret vectors are in
 `tests/fixtures/pairing/`, in addition to C/Python integration and replay tests.
+
+
+### Listener recovery (recovery-1)
+
+Data socket reads and writes use checked 200 ms OS timeouts and 15-second
+monotonic deadlines per exact I/O operation (including partial/trickled reads).
+A frame has separately bounded header, body and tag reads. EOF, reset, timeout,
+authentication failure or malformed input ends only that client session and
+releases its descriptors, buffers and owned staging before clearing busy. The
+independent control listener remains available, and still refuses Stop while
+busy. Transient select failures back off and retry without closing the listeners.
+Loader output is nonblocking and best effort, including failure/cleanup logs;
+losing it must not block resource release. A dropped bootstrap envelope still
+requires manual pairing and never counts as authenticated startup.
+
+The original one-hour receiver lifetime remains unchanged and clears all keys
+on normal return after an active connection finishes. Expiry is not extended by
+recovery or redisplay. An exclusive nonblocking lock on a regular, single-link, current-user-owned `/data/playden-packager-receiver.lock` inode
+prevents simultaneous updated receivers even on different ports. The lock is
+released by close/process exit; its empty file is deliberately never unlinked,
+so no stale PID or lock-inode replacement is needed. Symlinks and ownership/type
+mismatches are refused. The lock is separate from all import/staging roots.
+Package publication, authentication, leases and pairing budgets are unchanged.

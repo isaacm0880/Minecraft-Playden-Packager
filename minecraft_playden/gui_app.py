@@ -1575,6 +1575,12 @@ class MainWindow(QMainWindow):
         if self.busy() or self.receiver_manager.busy():
             QMessageBox.information(self, 'Operation in progress', 'Please wait for the operation to finish, or request cancellation, before closing the packager.')
             event.ignore()
+        elif not getattr(self, '_receiver_exit_done', False) and self.receiver_manager.begin_exit():
+            event.ignore()
+            def finish_exit():
+                self._receiver_exit_done = True
+                self.close()
+            self.receiver_manager.exit_finished.connect(finish_exit)
         else:
             self.receiver_manager.shutdown_local()
             self.settings.setValue('layout/instanceSplitter', self.splitter.saveState())

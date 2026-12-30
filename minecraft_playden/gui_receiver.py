@@ -4,15 +4,16 @@ import re
 from dataclasses import replace
 
 from PySide6.QtCore import QSettings, QThread, QTimer, Signal, Slot, Qt
-from PySide6.QtWidgets import QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QLayout, QCheckBox, QVBoxLayout, QWidget
 
 from .gui_components import Task, AdvancedSection
 from .network_protocol import lan_address, NetworkTransferError
 from .operations import CancellationToken
-from .receiver_manager import Deployment, ReceiverConfiguration, PairedReceiver, ReceiverInfo, ReceiverError, export_receiver_elf, identify, pair_receiver, receiver_status, stop_receiver
+from .receiver_manager import Deployment, ReceiverConfiguration, PairedReceiver, ReceiverInfo, ReceiverError, export_receiver_elf, identify, pair_receiver, receiver_status, stop_receiver, show_pairing_code
 
 
 class ReceiverManager(QGroupBox):
+    exit_finished = Signal()
     credentials_changed = Signal()
     state_changed = Signal(str)
 
@@ -23,11 +24,13 @@ class ReceiverManager(QGroupBox):
         self.paired: PairedReceiver | None = None
         self.info: ReceiverInfo | None = None
         self.deployment: Deployment | None = None
+        self._prior_deployment: Deployment | None = None
         self._owned_receiver: PairedReceiver | None = None
         self.worker: QThread | None = None
         self.task: Task | None = None
         self.cancellation = CancellationToken()
         self.operation = ''
+        self._exiting = False
         self.transfer_active = False
         self.monitoring = True
         layout = QVBoxLayout(self)
@@ -62,14 +65,22 @@ class ReceiverManager(QGroupBox):
         self.code.setMaximumWidth(150)
         self.code.setPlaceholderText('6 digits from PS5')
         self.code.setToolTip('Expires after five minutes or five attempts. Kept in memory only, never saved or logged.')
+        self.show_code_button = QPushButton('Show pairing code on PS5')
+        self.show_code_button.clicked.connect(self.show_code)
         self.pair_button = QPushButton('Pair')
         pair = QHBoxLayout(); pair.addWidget(self.code); pair.addWidget(self.pair_button); pair.addStretch()
         self.advanced.form.addRow('Manual pairing code', pair)
+        self.advanced.form.addRow(self.show_code_button)
+        self.keep_running = QCheckBox('Keep receiver running when closing the app')
+        self.keep_running.setChecked(str(settings.value('receiver/keepRunning', 'false')).lower() == 'true')
+        self.keep_running.toggled.connect(lambda value: settings.setValue('receiver/keepRunning', value))
+        self.advanced.form.addRow(self.keep_running)
         layout.addLayout(form)
         note = QLabel('Select a package → Start Receiver → Pair if required → Send to PS5. '
                       'Start uses an already running ELF loader (normally TCP 9021). '
                       'Stop applies only to this authenticated, idle receiver; it never restarts the PS5. '
-                      'Closing this app does not stop the receiver.')
+                      'The receiver expires after one hour; Start again after expiry. '
+                      'Closing this app requests authenticated shutdown unless Keep receiver running is selected.')
         note.setWordWrap(True)
         self.advanced.form.addRow(note)
         self.configuration = QWidget()
@@ -107,6 +118,10 @@ class ReceiverManager(QGroupBox):
         self.code.textChanged.connect(self.update_controls)
         self.sdk.textChanged.connect(lambda value: settings.setValue('receiver/sdk', value))
         self.elf.textChanged.connect(lambda value: settings.setValue('receiver/elf', value))
+        self.exit_timer = QTimer(self)
+        self.exit_timer.setSingleShot(True)
+        self.exit_timer.setInterval(8000)
+        self.exit_timer.timeout.connect(lambda: self.cancellation.cancel())
         self.monitor = QTimer(self)
         self.monitor.setInterval(5000)
         self.monitor.timeout.connect(self.poll)
@@ -160,6 +175,8 @@ class ReceiverManager(QGroupBox):
         self.code.setReadOnly(self.state == 'Running' and self.paired is not None)
         self.cancel_button.setEnabled(self.busy() and self.operation != 'stop' and not self.cancellation.cancelled)
         self.export_button.setEnabled(idle)
+        self.show_code_button.setEnabled(idle and valid_host)
+        self.keep_running.setEnabled(idle)
         for field in (self.host, self.code, self.configuration):
             field.setEnabled(idle)
 
@@ -169,7 +186,7 @@ class ReceiverManager(QGroupBox):
         self.data_port.setValue(paired.info.port)
         if paired.pairing_code is not None:
             self.code.setText(paired.pairing_code)
-        self.version.setText(f'Version: {paired.info.version} • Listening port: {paired.info.port} • Control port: {paired.info.control_port}')
+        self.version.setText(f'Version: {paired.info.version} {paired.info.build} • Listening port: {paired.info.port} • Control port: {paired.info.control_port}')
         self.set_state('Running', 'Authenticated. Receiver is busy with a transfer.' if paired.info.busy else 'Authenticated and ready to send a package.')
         if monitor and self.monitoring:
             self.monitor.start()
@@ -187,11 +204,16 @@ class ReceiverManager(QGroupBox):
         self.operation = operation
         self.cancellation = CancellationToken()
         self.worker = QThread(self)
+        endpoint = f'{self.host.text().strip()}:{self.loader_port.value() if operation == "start" else self.control_port.value()}'
         def run(progress):
             try:
                 return callback(progress)
             except NetworkTransferError:
                 raise
+            except ConnectionRefusedError as exc:
+                raise ReceiverError(f'TCP connection to {endpoint} was refused (errno {exc.errno}). No listener accepted the connection on that port. Check the PS5 address and payload status, then Start Receiver or Refresh. A generic payload.elf name does not identify this receiver; never stop it by name alone.') from exc
+            except TimeoutError as exc:
+                raise ReceiverError('Receiver connection timed out. Check the PS5 address and LAN, then Refresh after reconnecting. Receiver status is unknown; no force-stop was attempted.') from exc
             except OSError as exc:
                 if operation == 'export':
                     raise ReceiverError(f'Could not export receiver ELF: {exc}') from exc
@@ -219,15 +241,41 @@ class ReceiverManager(QGroupBox):
             return
         host, sdk, elf = self.host.text().strip(), Path(self.sdk.text()).expanduser(), Path(self.elf.text()).expanduser()
         ports = self.loader_port.value(), self.data_port.value(), self.control_port.value()
-        if self.deployment is not None:
-            if self.deployment.stream is not None or (self.deployment.process is not None and self.deployment.process.poll() is None):
-                self.set_state('Unknown', 'The earlier loader stream is still connected. Refresh and authenticate that receiver before starting another; closing the stream is not a safe receiver stop.')
-                return
-            self.deployment.close()  # Reap an ended local stream; never use this as a remote stop.
+        if (self.deployment is not None and self._owned_receiver is not None and
+                (host != self._owned_receiver.host or ports[2] != self._owned_receiver.info.control_port)):
+            self.set_state('Unknown', 'Return to the earlier receiver address and stop it through its authenticated controls before deploying to a different endpoint.')
+            return
+        self._prior_deployment = self.deployment
         self.deployment = Deployment()
         deployment = self.deployment
+        existing_key = self.paired.key if self.paired is not None else None
         self.set_state('Starting', 'Deploying to the ELF loader. Waiting for encrypted startup credentials and an authenticated receiver response…')
-        self._work('start', lambda progress: deployment.start(host, sdk, elf, *ports, self.cancellation, progress=progress))
+        prior = self._prior_deployment
+        def start(progress):
+            try:
+                return deployment.start(host, sdk, elf, *ports, self.cancellation,
+                                        existing_key=existing_key, progress=progress)
+            finally:
+                # Deployment only attempts upload after both ports refuse.
+                # Keep a live prior stream whenever that check is uncertain.
+                if deployment.attempted and prior is not None:
+                    prior.close()
+        self._work('start', start)
+
+    @Slot()
+    def show_code(self) -> None:
+        host, port = self.host.text().strip(), self.control_port.value()
+        self._work('show-code', lambda progress: show_pairing_code(host, port, self.cancellation))
+
+    def begin_exit(self) -> bool:
+        if self.keep_running.isChecked() or self.paired is None:
+            return False
+        self._exiting = True
+        paired = self.paired
+        self.set_state('Stopping', 'Closing: requesting authenticated shutdown…')
+        self._work('stop', lambda progress: stop_receiver(paired, self.cancellation))
+        self.exit_timer.start()
+        return True
 
     @Slot()
     def pair(self) -> None:
@@ -280,9 +328,11 @@ class ReceiverManager(QGroupBox):
                 self.install(replace(self.paired, info=result))
             else:
                 self.info = result
-                self.version.setText(f'Version: {result.version} (unverified) • Listening port: {result.port} • Control port: {result.control_port}')
+                self.version.setText(f'Version: {result.version} {result.build} (unverified) • Listening port: {result.port} • Control port: {result.control_port}')
                 self.advanced.set_expanded(True)
                 self.set_state('Unknown', 'Receiver found. Enter its six-digit PS5 code to authenticate before sending or stopping.')
+        elif self.operation == 'show-code':
+            self.set_state(self.state, 'Pairing notification requested on PS5. Its original expiry and attempt limit still apply.')
         elif self.operation == 'stop':
             stopped = self.paired
             owns_stopped = (stopped is not None and self._owned_receiver is not None
@@ -302,7 +352,7 @@ class ReceiverManager(QGroupBox):
 
     @Slot(str)
     def _error(self, message: str) -> None:
-        if self.operation == 'export':
+        if self.operation == 'export' or (self.operation == 'show-code' and message.startswith('Code cannot be displayed:')):
             self.set_state(self.state, message)
             return
         self.monitor.stop()
@@ -332,11 +382,19 @@ class ReceiverManager(QGroupBox):
 
     @Slot()
     def _finished(self) -> None:
+        if self.operation == 'start' and self._prior_deployment is not None:
+            if self.deployment is not None and not self.deployment.attempted:
+                self.deployment = self._prior_deployment
+            self._prior_deployment = None
         self.worker = None
         self.task = None
         self.operation = ''
         self.update_controls()
         self.credentials_changed.emit()
+        if self._exiting:
+            self.exit_timer.stop()
+            self._exiting = False
+            self.exit_finished.emit()
 
     def shutdown_local(self) -> None:
         self.monitor.stop()

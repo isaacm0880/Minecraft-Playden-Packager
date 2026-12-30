@@ -148,7 +148,8 @@ def test_unexpected_termination_is_detected_by_monitor_and_disables_stop(ui, man
         running.process.terminate(); running.process.wait(timeout=5)
         pump_until(lambda: manager.state == 'Unknown' and not manager.busy())
         assert not manager.stop_button.isEnabled() and not window.copy_ps5_button.isEnabled()
-        assert 'may have stopped' in manager.error.text()
+        assert 'was refused' in manager.error.text()
+        assert str(running.control_port) in manager.error.text()
 
 
 def test_missing_receiver_and_unsupported_versions_have_actionable_errors(ui):
@@ -280,18 +281,19 @@ def test_external_busy_stop_refusal_preserves_running_state_and_transfer(ui, man
         assert manager.state == 'Running' and manager.stop_button.isEnabled()
 
 
-def test_unknown_state_never_disconnects_prior_sdk_stream_to_redeploy(ui):
+def test_unknown_state_preserves_prior_stream_when_port_ownership_is_uncertain(ui):
     from unittest.mock import Mock
     window, manager, *_ = ui
     prior = Mock(); prior.process.poll.return_value = None
     manager.deployment = prior
     manager.set_state('Unknown', 'Connection lost')
-    with patch.object(Deployment, 'start') as start:
+    with patch.object(Deployment, 'start', side_effect=ReceiverError('A service is already listening')) as start:
         manager.start_button.click()
-        start.assert_not_called()
+        pump_until(lambda: not manager.busy())
+        start.assert_called_once()
     prior.close.assert_not_called()
-    assert 'Refresh and authenticate' in manager.error.text()
-    assert not manager.busy()
+    assert manager.deployment is prior
+    assert 'already listening' in manager.error.text()
 
 
 def test_stopping_external_receiver_does_not_close_another_sdk_stream(ui):
@@ -334,3 +336,116 @@ def test_authenticated_busy_reply_after_stop_status_is_not_reported_as_lost_cont
     assert manager.state == 'Running' and manager.info.busy
     assert 'busy' in manager.error.text() and 'connection failed' not in manager.error.text()
     assert not manager.stop_button.isEnabled() and not window.copy_ps5_button.isEnabled()
+
+
+@pytest.mark.parametrize('stop_error', [None, ConnectionRefusedError(111, 'refused'), ReceiverError('Receiver is busy')])
+def test_normal_close_requests_bounded_worker_stop_and_remains_responsive(ui, stop_error):
+    window, manager, *_ = ui
+    paired = PairedReceiver('127.0.0.1', ReceiverInfo(VERSION, b'i'*32, 9025, 9026), b'k'*32)
+    manager.install(paired, monitor=False)
+    threads, ticks = [], []
+    main_thread = threading.get_ident()
+    def stop(*args):
+        threads.append(threading.get_ident())
+        time.sleep(.05)
+        if stop_error is not None:
+            raise stop_error
+    timer = QTimer(manager)
+    timer.setSingleShot(True)
+    timer.timeout.connect(lambda: ticks.append(True))
+    with patch('minecraft_playden.gui_receiver.stop_receiver', side_effect=stop) as request:
+        window.close()
+        timer.start(0)
+        pump_until(lambda: getattr(window, '_receiver_exit_done', False))
+        assert request.call_count == 1
+        assert len(threads) == 1 and threads[0] != main_thread
+        assert ticks
+        assert manager.paired is None
+
+
+def test_keep_running_preference_skips_remote_shutdown_and_stores_no_credential(ui):
+    window, manager, settings, _ = ui
+    manager.install(PairedReceiver('127.0.0.1', ReceiverInfo(VERSION, b'i'*32, 9025, 9026), b'k'*32), monitor=False)
+    manager.keep_running.setChecked(True)
+    with patch('minecraft_playden.gui_receiver.stop_receiver') as stop:
+        window.close()
+        stop.assert_not_called()
+    assert settings().value('receiver/keepRunning') is True
+    assert manager.paired is None
+
+
+def test_show_code_gui_requests_only_local_notification(ui, managed):
+    window, manager, *_ = ui
+    with managed() as running:
+        manager.control_port.setValue(running.control_port)
+        manager.show_code_button.click()
+        pump_until(lambda: not manager.busy())
+        assert 'notification requested on PS5' in manager.error.text()
+        assert manager.code.text() == '' and manager.paired is None
+        assert not window.copy_ps5_button.isEnabled()
+
+
+def test_used_code_redisplay_error_preserves_authenticated_ready_state(ui, managed):
+    from minecraft_playden.receiver_manager import pair_receiver
+    window, manager, *_ = ui
+    with managed() as running:
+        paired = pair_receiver('127.0.0.1', running.code, running.control_port)
+        manager.control_port.setValue(running.control_port)
+        manager.install(paired, monitor=False)
+        manager.show_code_button.click()
+        pump_until(lambda: not manager.busy())
+        assert manager.state == 'Running' and manager.ready
+        assert 'expired, used, locked' in manager.error.text()
+        assert manager.paired.key == paired.key
+
+
+def test_exit_timeout_cancels_worker_wait_without_claiming_stop(ui):
+    window, manager, *_ = ui
+    manager.install(PairedReceiver('127.0.0.1', ReceiverInfo(VERSION, b'i'*32, 9025, 9026), b'k'*32), monitor=False)
+    manager.exit_timer.setInterval(30)
+    def wait_for_cancel(paired, token):
+        while True:
+            token.wait(.01)
+    with patch('minecraft_playden.gui_receiver.stop_receiver', side_effect=wait_for_cancel):
+        window.close()
+        pump_until(lambda: getattr(window, '_receiver_exit_done', False))
+    assert manager.state == 'Unknown'
+    assert 'cancelled' in manager.error.text()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX host fake SDK tool')
+def test_start_recovers_stale_live_loader_stream_after_remote_receiver_returns(ui, receiver_binary, tmp_path):
+    from minecraft_playden.receiver_manager import stop_receiver
+    window, manager, *_ = ui
+    sdk = tmp_path / 'sdk'
+    (sdk / 'bin').mkdir(parents=True)
+    sandbox = tmp_path / 'console'
+    sandbox.mkdir()
+    deployer = sdk / 'bin/prospero-deploy'
+    deployer.write_text('#!/usr/bin/env python3\nimport os, subprocess, sys, time\n'
+        'p=sys.argv[-1]\nos.chmod(p,0o700)\n' +
+        f'subprocess.run([p,"--bind","127.0.0.1","--test-root",{str(sandbox)!r}])\n' +
+        'time.sleep(30)\n')
+    deployer.chmod(0o700)
+    with socket.socket() as data, socket.socket() as control:
+        data.bind(('127.0.0.1', 0)); control.bind(('127.0.0.1', 0))
+        ports = data.getsockname()[1], control.getsockname()[1]
+    manager.sdk.setText(str(sdk)); manager.elf.setText(str(receiver_binary))
+    manager.data_port.setValue(ports[0]); manager.control_port.setValue(ports[1])
+    with patch('minecraft_playden.receiver_manager.shutil.which', return_value='/fake/socat'):
+        manager.start_button.click()
+        pump_until(lambda: not manager.busy())
+        assert manager.ready, manager.error.text()
+        prior, identity = manager.deployment, manager.paired.info.session_id
+        # Simulate receiver expiry while its loader stays alive and connected.
+        stop_receiver(manager.paired)
+        assert prior.process.poll() is None
+        manager.set_state('Unknown', 'Receiver no longer listening')
+        manager.start_button.click()
+        pump_until(lambda: not manager.busy())
+        assert manager.ready, manager.error.text()
+        assert manager.paired.info.session_id != identity
+        assert prior.process is None  # Reaped after the new deployment's port checks.
+        manager.stop_button.click()
+        pump_until(lambda: not manager.busy())
+        assert manager.state == 'Stopped', manager.error.text()
