@@ -8,6 +8,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
+
+#ifndef RECEIVER_IO_SECONDS
+#define RECEIVER_IO_SECONDS 15
+#endif
+static double io_now(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) < 0) return -1;
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+static int io_pending(double deadline) {
+    double now = io_now();
+    if (now < 0 || now >= deadline) { errno = ETIMEDOUT; return 0; }
+    return 1;
+}
 
 #define FRAME_MAX 65536
 #define RX_CAPACITY (FRAME_MAX + 45)
@@ -101,9 +116,13 @@ static ssize_t socket_io(int fd, void *buffer, size_t n, int writing) {
 }
 static int io_all(int fd, void *buffer, size_t n, int writing) {
     uint8_t *p = buffer;
+    double now = io_now();
+    if (now < 0) return 0;
+    double deadline = now + RECEIVER_IO_SECONDS;
     while (n) {
+        if (!io_pending(deadline)) return 0;
         ssize_t got = socket_io(fd, p, n, writing);
-        if (got < 0 && errno == EINTR)
+        if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
             continue;
         if (got <= 0)
             return 0;
@@ -128,10 +147,14 @@ typedef struct {
 static int wire_read(Wire *w, void *buffer, size_t n) {
     if (!buffered_reads)
         return io_all(w->fd, buffer, n, 0);
+    double now = io_now();
+    if (now < 0) return 0;
+    double deadline = now + RECEIVER_IO_SECONDS;
     uint8_t *out = buffer;
     if (diagnostics_enabled && n && w->rx_position < w->rx_size)
         ++metrics.rx_cache_hits;
     while (n) {
+        if (!io_pending(deadline)) return 0;
         if (w->rx_position < w->rx_size) {
             size_t count = w->rx_size - w->rx_position;
             if (count > n)
@@ -145,7 +168,7 @@ static int wire_read(Wire *w, void *buffer, size_t n) {
         if (!w->rx && !(w->rx = malloc(RX_CAPACITY)))
             return 0;
         ssize_t got = socket_io(w->fd, w->rx, RX_CAPACITY, 0);
-        if (got < 0 && errno == EINTR)
+        if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
             continue;
         if (got <= 0)
             return 0;

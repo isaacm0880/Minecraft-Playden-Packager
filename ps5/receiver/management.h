@@ -12,7 +12,7 @@ static struct {
     char code[7];
     int has_pair, pair_used, busy, listener;
     unsigned attempts, data_port, control_port;
-    double pair_deadline;
+    double pair_deadline, last_display;
 } manager = {.mutex = PTHREAD_MUTEX_INITIALIZER, .listener = -1};
 static double manager_now(void) {
     struct timespec t;
@@ -101,9 +101,9 @@ static size_t manager_info(char out[768], int busy, const uint8_t *lease) {
     hex(manager.id, 32, identity);
     if (lease) hex(lease, 16, lease_hex);
     int n = snprintf(out, 768,
-        "{\"protocol\":2,\"version\":\"%s\",\"session_id\":\"%s\",\"port\":%u,"
+        "{\"protocol\":2,\"version\":\"%s\",\"build\":\"%s\",\"session_id\":\"%s\",\"port\":%u,"
         "\"control_port\":%u,\"busy\":%s,\"stop_lease\":\"%s\"}",
-        MANAGER_VERSION, identity, manager.data_port, manager.control_port,
+        MANAGER_VERSION, RECEIVER_BUILD, identity, manager.data_port, manager.control_port,
         busy ? "true" : "false", lease_hex);
     return n > 0 && n < 768 ? (size_t)n : 0;
 }
@@ -150,6 +150,23 @@ static void control_connection(int fd, int busy_at_accept) {
     uint8_t hello[40], operation;
     memcpy(hello, MANAGER_MAGIC, 8); memcpy(hello + 8, manager.id, 32);
     if (!control_io(fd, hello, 40, 1) || !control_io(fd, &operation, 1, 0)) return;
+    if (operation == 'R') {
+        /* Public request displays locally only. It cannot renew a code, reset
+           attempts, disclose it on the wire or authorize any lifecycle action. */
+        char code[7] = {0}; uint8_t result = 0;
+        pthread_mutex_lock(&manager.mutex);
+        double now = manager_now();
+        if (now >= 0 && now < manager.pair_deadline && !manager.pair_used &&
+            manager.attempts < 5 && manager.code[0] && (manager.last_display == 0 || now - manager.last_display >= 10)) {
+            memcpy(code, manager.code, sizeof(code));
+            manager.last_display = now; result = 1;
+        }
+        pthread_mutex_unlock(&manager.mutex);
+        if (result) pairing_notification(code);
+        wipe(code, sizeof(code));
+        (void)control_io(fd, &result, 1, 1);
+        return;
+    }
     if (operation == 'P') { control_pair(fd); return; }
     if (operation == 'I') {
         char info[768]; uint8_t length[2];
@@ -186,6 +203,7 @@ done:
 }
 static void *control_loop(void *unused) {
     (void)unused;
+    receiver_identity();
     while (!stopping) {
         pthread_mutex_lock(&manager.mutex);
         double now = manager_now();
@@ -194,14 +212,21 @@ static void *control_loop(void *unused) {
         pthread_mutex_unlock(&manager.mutex);
         fd_set fds; FD_ZERO(&fds); FD_SET(manager.listener, &fds);
         struct timeval wait = {0, 200000};
-        int ready = select(manager.listener + 1, &fds, NULL, NULL, &wait);
+        int ready;
+#ifdef HOST_TEST
+        if (test_control_select_errno) {
+            errno = test_control_select_errno; test_control_select_errno = 0; ready = -1;
+        } else
+#endif
+            ready = select(manager.listener + 1, &fds, NULL, NULL, &wait);
+        if (ready < 0 && errno != EINTR) {
+            struct timespec pause = {0, 200000000}; nanosleep(&pause, NULL);
+        }
         if (ready <= 0) continue;
         struct sockaddr_in peer; socklen_t size = sizeof(peer);
         int fd = accept(manager.listener, (struct sockaddr *)&peer, &size);
         if (fd < 0) continue;
-        struct timeval timeout = {0, 200000};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        if (!session_socket(fd, 200000)) { close(fd); continue; }
         int yes = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
         pthread_mutex_lock(&manager.mutex); int busy = manager.busy; pthread_mutex_unlock(&manager.mutex);
         if (private_ip(peer.sin_addr.s_addr) && !stopping) control_connection(fd, busy);

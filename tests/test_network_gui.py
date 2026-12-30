@@ -28,6 +28,8 @@ def wait(window):
 def install_credentials(window, key=bytes.fromhex('ab' * 32), port=9025):
     manager = window.receiver_manager
     manager.monitoring = False
+    # These are synthetic credentials; fixture teardown must not contact a console.
+    manager.keep_running.setChecked(True)
     manager.install(PairedReceiver(window.ps5_host.text(), ReceiverInfo(VERSION, bytes(32), port, 9026), key, '004201'), monitor=False)
 
 
